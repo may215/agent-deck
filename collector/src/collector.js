@@ -4,6 +4,14 @@
 // emits the normalized snapshot contract.
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import {
+  redact,
+  normalizeRemoteHosts,
+  normalizeRemoteTimeout,
+  collectRemoteHosts,
+} from './remoteHosts.js';
+
+export { redact, normalizeRemoteHosts };
 
 export const CONTRACT_VERSION = '1.0.0';
 export const COLLECTOR_VERSION = '1.1.0';
@@ -122,13 +130,6 @@ export function normalizeLanes(raw) {
   }
   return out.length > 0 ? out : DEFAULT_LANES.map(copyLane);
 }
-
-const SECRET_PATTERNS = [
-  /\b(sk-[A-Za-z0-9_-]{16,})\b/g,
-  /\b(ghp_[A-Za-z0-9]{20,})\b/g,
-  /\b(xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
-  /\b(api[_-]?key|password|secret|token)\s*[:=]\s*\S+/gi,
-];
 
 export function classifyFailure(value) {
   if (typeof value !== 'string') return null;
@@ -301,13 +302,6 @@ async function collectFailures(queueDir, reportFiles, laneDefs, laneNames) {
   return Array.from(byId.values()).sort((a, b) =>
     String(b.occurredAt ?? '').localeCompare(String(a.occurredAt ?? ''))
   );
-}
-
-export function redact(text) {
-  if (typeof text !== 'string') return text;
-  let out = text;
-  for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
-  return out;
 }
 
 async function readJson(path) {
@@ -636,7 +630,7 @@ async function detectStop(queueDir, lane) {
   return { present: false, source: null };
 }
 
-export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date(), lanes = undefined } = {}) {
+export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date(), lanes = undefined, remoteHosts = undefined, remoteTimeoutMs = undefined } = {}) {
   const laneDefs = normalizeLanes(lanes);
   const laneNames = laneDefs.map((lane) => lane.name);
   const laneResults = await Promise.all(laneDefs.map((lane) => readLane(queueDir, lane, laneNames)));
@@ -677,7 +671,7 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
   const counts = deriveCounts(cards);
   const active = status?.active?.data && typeof status.active.data === 'object' ? status.active.data : null;
   const sessions = extractSessions(status).map((session) => normalizeSession(session, active)).filter(Boolean);
-  return {
+  const snapshot = {
     contractVersion: CONTRACT_VERSION,
     collectorVersion: COLLECTOR_VERSION,
     sampledAt: now.toISOString(),
@@ -700,5 +694,54 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     sessions,
     alerts: deriveAlerts({ cards, counts, stopPresent, stop, silentMinutes, now: now.getTime() }),
     totals: deriveTotals(cards),
+  };
+
+  // Opt-in remote host pull: no valid `remoteHosts` config => zero network
+  // calls and the snapshot shape is unchanged (no `hosts`, no `remoteSkipped`).
+  const remoteHostDefs = normalizeRemoteHosts(remoteHosts);
+  if (remoteHostDefs.length === 0) return snapshot;
+
+  const remoteResults = await collectRemoteHosts({
+    hosts: remoteHostDefs,
+    timeoutMs: normalizeRemoteTimeout(remoteTimeoutMs),
+    nowMs: now.getTime(),
+  });
+  const mergedCards = [...cards];
+  const seenCardIds = new Set(cards.map((card) => String(card.id ?? '')));
+  const mergedSessions = [...sessions];
+  const seenSessionIds = new Set(sessions.map((session) => String(session.id ?? '')));
+  const hosts = [];
+  let remoteSkipped = 0;
+  for (const result of remoteResults) {
+    let hostSkipped = 0;
+    for (const card of result.cards) {
+      if (seenCardIds.has(card.id)) {
+        remoteSkipped += 1;
+        hostSkipped += 1;
+        continue;
+      }
+      seenCardIds.add(card.id);
+      mergedCards.push(card);
+    }
+    for (const session of result.sessions) {
+      if (seenSessionIds.has(session.id)) {
+        remoteSkipped += 1;
+        hostSkipped += 1;
+        continue;
+      }
+      seenSessionIds.add(session.id);
+      mergedSessions.push(session);
+    }
+    hosts.push({ ...result.host, skipped: hostSkipped });
+  }
+  const mergedCounts = deriveCounts(mergedCards);
+  return {
+    ...snapshot,
+    queue: { ...snapshot.queue, counts: mergedCounts, cards: mergedCards },
+    sessions: mergedSessions,
+    alerts: deriveAlerts({ cards: mergedCards, counts: mergedCounts, stopPresent, stop, silentMinutes, now: now.getTime() }),
+    totals: deriveTotals(mergedCards),
+    hosts,
+    remoteSkipped,
   };
 }

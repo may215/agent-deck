@@ -64,3 +64,66 @@ are counted as `unlabeled`. Card and failure `lane` values are accepted only
 when they name a configured lane, otherwise they become `null` (never coerced
 to `main`). Legacy `outbox.json`/`queue-outbox.json` are read only as mirrors
 of the default `main` lane.
+
+## Remote hosts (opt-in, read-only pull)
+
+Off by default: with no `remoteHosts` config the collector makes **zero**
+network calls and the snapshot shape is unchanged (no `hosts`, no
+`remoteSkipped`). Remote pull is read-only: it only issues
+`GET <endpointUrl>/api/snapshot` (trailing slash stripped, redirects refused)
+and merges the results into the local snapshot.
+
+Config sources:
+
+- `collectSnapshot({ ..., remoteHosts, remoteTimeoutMs })` — `remoteHosts` is an
+  optional array of host entries; `remoteTimeoutMs` defaults to `1500`.
+- `AGENT_DECK_REMOTE_HOSTS` — inline JSON array (or path to a JSON file) in the
+  server; `AGENT_DECK_REMOTE_TIMEOUT_MS` overrides the timeout (default 1500).
+  Invalid config means no remote pull; only validated host ids are logged.
+
+Entry shape: `{ id, name, endpointUrl, tokenEnv?, kind?, transport? }`.
+
+- `id` must match `/^[a-z0-9][a-z0-9_-]{0,30}$/` and be unique (first wins);
+  invalid entries (bad id/name, missing endpoint) are dropped.
+- `name` is optional (defaults to `id`), trimmed to <=80 chars and redacted.
+- `tokenEnv` is the **name of an env var** (e.g. `DECK_VPS_TOKEN`). The token
+  value is read from `process.env[tokenEnv]` at fetch time and sent as
+  `Authorization: Bearer <value>`. It is never read from config and never
+  written to the snapshot, logs or error text. Missing env var => request is
+  sent without the header and `tokenConfigured: false`.
+- `kind`: `mac` | `vps` | `ci` (default `vps`); `transport` defaults to
+  `remote-tailscale`.
+
+Endpoint safety allowlist (checked before any fetch, redirects disabled):
+
+- `http://` or `https://` only; non-http(s) schemes are rejected.
+- No embedded credentials (`http://user:pass@host` is rejected).
+- Hostnames allowed: `localhost`, `127.0.0.1`, `::1`, `100.64.0.0/10`
+  (`100.64.x.x`–`100.127.x.x`, Tailscale CGNAT) and `*.ts.net`.
+- Unsafe endpoints are skipped **without fetching** and reported as a host
+  entry with `reachable: false`, `stale: true`, `error: "unsafe-endpoint"`.
+
+Snapshot changes when (and only when) at least one valid host is configured:
+
+- `snapshot.hosts`: one `HostNodeSummary`-compatible entry per host — `id`,
+  `name`, `kind`, `transport`, `endpointLabel` (redacted URL: scheme+host+path,
+  query/credentials dropped), `reachable`, `stale`, `opencodeVersion`,
+  `lastHeartbeatAgeSec` (0 or derived from remote `sampledAt`; `null` when
+  unreachable), `tokenConfigured`, `queueWaiting`, `queueRunning`,
+  `queueParked`, `queueDone` (from remote `queue.cards` statuses, falling back
+  to remote `queue.counts`), plus `error`/`errorDetail` on failure and
+  `skipped` (collisions skipped for that host).
+- Remote `queue.cards` and `sessions` are merged with `hostId: <host id>`,
+  preserving remote project/lane fields (string text fields redacted). A
+  remote card/session whose `id` already exists locally (or came from an
+  earlier host) is skipped — local data always wins. `snapshot.remoteSkipped`
+  counts skipped remote items. `queue.counts`, `totals` and `alerts` are
+  recomputed over the merged cards.
+- Failure isolation: timeout, connection error, non-2xx (`http-<status>`),
+  invalid JSON, or a response without `queue.cards` marks only that host
+  `reachable: false`, `stale: true` with a short (`<=200` chars) redacted
+  error code in `error` and redacted detail in `errorDetail`; the local
+  snapshot still resolves with local cards/counts intact.
+- Redaction extends the existing `redact()` (API keys/tokens/passwords,
+  `Bearer ...`, `sk-...`, `ghp_...`, JWT, URL `user:pass@`); remote errors are
+  capped at ~200 characters.

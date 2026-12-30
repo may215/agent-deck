@@ -2,7 +2,7 @@
 // GET /health, /version, /api/snapshot, /api/stream (SSE).
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { collectSnapshot, normalizeLanes, COLLECTOR_VERSION, CONTRACT_VERSION } from './collector.js';
+import { collectSnapshot, normalizeLanes, normalizeRemoteHosts, COLLECTOR_VERSION, CONTRACT_VERSION } from './collector.js';
 
 const host = process.env.AGENT_DECK_HOST ?? '127.0.0.1';
 const port = Number(process.env.AGENT_DECK_PORT ?? 4311);
@@ -36,6 +36,41 @@ function loadLaneConfig() {
 
 const lanes = normalizeLanes(loadLaneConfig());
 
+// Optional remote host pull: AGENT_DECK_REMOTE_HOSTS is either an inline JSON
+// array/object or a path to a JSON file. Off by default; invalid config means
+// no remote pull. Raw config (may reference env var names) is never logged.
+function loadRemoteHostsConfig() {
+  const raw = process.env.AGENT_DECK_REMOTE_HOSTS;
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const value = raw.trim();
+  const pick = (parsed) => {
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && typeof parsed === 'object') {
+      if (Array.isArray(parsed.remoteHosts)) return parsed.remoteHosts;
+      if (Array.isArray(parsed.hosts)) return parsed.hosts;
+    }
+    return undefined;
+  };
+  if (value.startsWith('[') || value.startsWith('{')) {
+    try {
+      return pick(JSON.parse(value));
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    return pick(JSON.parse(readFileSync(value, 'utf8')));
+  } catch {
+    return undefined;
+  }
+}
+
+const remoteHosts = normalizeRemoteHosts(loadRemoteHostsConfig());
+const remoteTimeoutMs = (() => {
+  const n = Number(process.env.AGENT_DECK_REMOTE_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 1500;
+})();
+
 if (host !== '127.0.0.1' && host !== 'localhost' && !token) {
   console.error('Refusing non-localhost bind without AGENT_DECK_TOKEN.');
   process.exit(1);
@@ -55,7 +90,13 @@ function snapshotSignature(snap) {
 }
 
 async function snapshot() {
-  return collectSnapshot({ queueDir, statusFile, lanes });
+  return collectSnapshot({
+    queueDir,
+    statusFile,
+    lanes,
+    remoteHosts: remoteHosts.length > 0 ? remoteHosts : undefined,
+    remoteTimeoutMs,
+  });
 }
 
 setInterval(async () => {
@@ -92,5 +133,5 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`Agent Deck collector ${COLLECTOR_VERSION} on http://${host}:${port} queue=${queueDir} lanes=${lanes.map((lane) => lane.name).join(',')} read-only`);
+  console.log(`Agent Deck collector ${COLLECTOR_VERSION} on http://${host}:${port} queue=${queueDir} lanes=${lanes.map((lane) => lane.name).join(',')} remote=${remoteHosts.length > 0 ? remoteHosts.map((h) => h.id).join(',') : 'none'} read-only`);
 });
