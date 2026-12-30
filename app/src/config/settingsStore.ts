@@ -548,6 +548,20 @@ function sanitizeMessagingSettings(
   return {channels: out};
 }
 
+/** Returns the explicitly persisted locale, or null when unset/invalid. */
+export function readPersistedLocale(): Locale | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed.locale === 'en' ? 'en' : parsed.locale === 'he' ? 'he' : null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadPersistedSettings(): DeckSettings {
   const defaults = createDefaultSettings();
   if (typeof window === 'undefined') return defaults;

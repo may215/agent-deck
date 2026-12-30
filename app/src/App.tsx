@@ -1,4 +1,4 @@
-import {Suspense, lazy, useCallback, useEffect, useMemo, useState} from 'react';
+import {Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useState} from 'react';
 import {AlertTriangle, RefreshCw} from 'lucide-react';
 import {detectAdaptiveGlassQuality} from './config/theme.ts';
 import {
@@ -6,9 +6,15 @@ import {
   applySettingsToDocument,
   createDefaultSettings,
   loadPersistedSettings,
+  readPersistedLocale,
   savePersistedSettings,
   type DeckSettings,
 } from './config/settingsStore.ts';
+import {
+  loadPersistedUiState,
+  resolveInitialUiState,
+  savePersistedUiState,
+} from './config/uiStateStore.ts';
 import {getSnapshot} from './data/getSnapshot.ts';
 import {buildSimulatedSnapshot} from './data/liveSimulation.ts';
 import {TRANSLATIONS} from './i18n/translations.ts';
@@ -79,9 +85,23 @@ const SettingsScreen = lazy(() =>
   import('./screens/SettingsScreen.tsx').then((m) => ({default: m.SettingsScreen}))
 );
 
+function loadInitialAppState(): {settings: DeckSettings; activeScreen: ScreenId} {
+  const settings = loadPersistedSettings();
+  const initialUi = resolveInitialUiState(
+    readPersistedLocale(),
+    loadPersistedUiState(),
+    settings.locale
+  );
+  return {
+    settings: {...settings, locale: initialUi.locale},
+    activeScreen: initialUi.activeScreen,
+  };
+}
+
 export default function App() {
-  const [settings, setSettings] = useState<DeckSettings>(() => loadPersistedSettings());
-  const [activeScreen, setActiveScreen] = useState<ScreenId>('overview');
+  const [initialState] = useState(loadInitialAppState);
+  const [settings, setSettings] = useState<DeckSettings>(initialState.settings);
+  const [activeScreen, setActiveScreen] = useState<ScreenId>(initialState.activeScreen);
   const [snapshot, setSnapshot] = useState<AgentDeckSnapshot | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [simulateStale, setSimulateStale] = useState(false);
@@ -128,11 +148,13 @@ export default function App() {
 
   const resolvedGlassQuality = glassQuality === 'auto' ? detectAdaptiveGlassQuality() : glassQuality;
 
-  // Persist & apply language, theme, colors, typography, and glass quality immediately without reload
-  useEffect(() => {
+  // Persist & apply language/theme/screen immediately so snapshot refreshes and reloads
+  // never fall back to Hebrew or the home screen.
+  useLayoutEffect(() => {
     savePersistedSettings(settings);
+    savePersistedUiState({activeScreen, locale: settings.locale});
     applySettingsToDocument(settings, resolvedGlassQuality);
-  }, [settings, resolvedGlassQuality]);
+  }, [settings, resolvedGlassQuality, activeScreen]);
 
   useEffect(() => {
     saveInboxLocalState(inboxLocalState);
