@@ -1,5 +1,5 @@
 // Agent Deck collector core — read-only, local-first, zero dependencies.
-// Reads main/side lane queues (queue.json, queue-side.json), per-lane and
+// Reads configured lane queues (default main/side, 1..N lanes), per-lane and
 // global outbox/state/reports/STOP, and an optional status probe JSON,
 // emits the normalized snapshot contract.
 import { readFile, readdir, stat } from 'node:fs/promises';
@@ -8,19 +8,120 @@ import { basename, join } from 'node:path';
 export const CONTRACT_VERSION = '1.0.0';
 export const COLLECTOR_VERSION = '1.1.0';
 
-export const LANES = ['main', 'side'];
-const QUEUE_FILES = { main: 'queue.json', side: 'queue-side.json' };
-const LANE_OUTBOX_FILES = { main: 'queue-outbox-main.json', side: 'queue-outbox-side.json' };
-const LANE_CURRENT_OUTBOX_FILES = { main: 'outbox-main.json', side: 'outbox-side.json' };
-const STOP_FILES = { main: ['STOP-main', 'STOP.main'], side: ['STOP-side', 'STOP.side'] };
-const OUTBOX_FILES = [
-  { file: 'outbox-main.json', lane: 'main', kind: 'current' },
-  { file: 'outbox-side.json', lane: 'side', kind: 'current' },
-  { file: 'outbox.json', lane: null, kind: 'current' },
-  { file: 'queue-outbox-main.json', lane: 'main', kind: 'queue' },
-  { file: 'queue-outbox-side.json', lane: 'side', kind: 'queue' },
-  { file: 'queue-outbox.json', lane: null, kind: 'queue' },
-];
+export const LANES = Object.freeze(['main', 'side']);
+
+// Lane config semantics mirror bridge/queue-runner.mjs so the runner and the
+// collector agree on lane names, derived defaults and legacy files.
+export const DEFAULT_LANES = Object.freeze([
+  Object.freeze({
+    name: 'main',
+    queueFiles: Object.freeze(['queue-main.json', 'queue.json']),
+    inboxFiles: Object.freeze(['inbox-main.json', 'inbox.json']),
+    outbox: 'outbox-main.json',
+    mirrorOutbox: Object.freeze(['outbox.json']),
+    queueOutbox: 'queue-outbox-main.json',
+    mirrorQueueOutbox: Object.freeze(['queue-outbox.json']),
+    state: 'state-main.json',
+    legacyState: 'bridge-state.json',
+    stop: 'STOP-main',
+  }),
+  Object.freeze({
+    name: 'side',
+    queueFiles: Object.freeze(['queue-side.json']),
+    inboxFiles: Object.freeze(['inbox-side.json']),
+    outbox: 'outbox-side.json',
+    mirrorOutbox: Object.freeze([]),
+    queueOutbox: 'queue-outbox-side.json',
+    mirrorQueueOutbox: Object.freeze([]),
+    state: 'state-side.json',
+    legacyState: null,
+    stop: 'STOP-side',
+  }),
+]);
+
+const LANE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,30}$/;
+
+function safeBasename(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  if (!v || v.length > 200) return null;
+  if (v.includes('/') || v.includes('\\') || v.includes('..') || v.includes('\0')) return null;
+  if (/^[A-Za-z]:/.test(v)) return null;
+  return v;
+}
+
+function safeBasenameList(value, fallback) {
+  if (!Array.isArray(value)) return [...fallback];
+  const out = [];
+  for (const item of value) {
+    const safe = safeBasename(item);
+    if (safe && !out.includes(safe)) out.push(safe);
+  }
+  return out.length > 0 ? out : [...fallback];
+}
+
+function derivedLane(name) {
+  return {
+    name,
+    queueFiles: [`queue-${name}.json`],
+    inboxFiles: [`inbox-${name}.json`],
+    outbox: `outbox-${name}.json`,
+    mirrorOutbox: [],
+    queueOutbox: `queue-outbox-${name}.json`,
+    mirrorQueueOutbox: [],
+    state: `state-${name}.json`,
+    legacyState: null,
+    stop: `STOP-${name}`,
+  };
+}
+
+function copyLane(lane) {
+  return {
+    ...lane,
+    queueFiles: [...lane.queueFiles],
+    inboxFiles: [...lane.inboxFiles],
+    mirrorOutbox: [...lane.mirrorOutbox],
+    mirrorQueueOutbox: [...lane.mirrorQueueOutbox],
+  };
+}
+
+// Accepts the lane config array (names or objects with safe file overrides),
+// a config object carrying `lanes`, or a single lane object. Invalid names
+// are dropped, duplicates keep the first entry, unsafe file overrides fall
+// back to derived defaults and zero valid lanes fall back to main/side.
+export function normalizeLanes(raw) {
+  let list = [];
+  if (Array.isArray(raw)) list = raw;
+  else if (raw && typeof raw === 'object' && Array.isArray(raw.lanes)) list = raw.lanes;
+  else if (raw && typeof raw === 'object' && typeof raw.name === 'string') list = [raw];
+
+  const out = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const src = typeof entry === 'string' ? {} : entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
+    if (!src) continue;
+    const name = typeof entry === 'string' ? entry : entry.name;
+    if (typeof name !== 'string' || !LANE_NAME_RE.test(name)) continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const base = DEFAULT_LANES.find((lane) => lane.name === name)
+      ? copyLane(DEFAULT_LANES.find((lane) => lane.name === name))
+      : derivedLane(name);
+    out.push({
+      name,
+      queueFiles: safeBasenameList(src.queueFiles, base.queueFiles),
+      inboxFiles: safeBasenameList(src.inboxFiles, base.inboxFiles),
+      outbox: safeBasename(src.outbox) ?? base.outbox,
+      mirrorOutbox: safeBasenameList(src.mirrorOutbox, base.mirrorOutbox),
+      queueOutbox: safeBasename(src.queueOutbox) ?? base.queueOutbox,
+      mirrorQueueOutbox: safeBasenameList(src.mirrorQueueOutbox, base.mirrorQueueOutbox),
+      state: safeBasename(src.state) ?? base.state,
+      legacyState: src.legacyState === null ? null : safeBasename(src.legacyState) ?? base.legacyState,
+      stop: safeBasename(src.stop) ?? base.stop,
+    });
+  }
+  return out.length > 0 ? out : DEFAULT_LANES.map(copyLane);
+}
 
 const SECRET_PATTERNS = [
   /\b(sk-[A-Za-z0-9_-]{16,})\b/g,
@@ -41,25 +142,53 @@ export function classifyFailure(value) {
   return null;
 }
 
-function laneOrNull(value) {
-  return value === 'main' || value === 'side' ? value : null;
+function laneNamesOf(lanes) {
+  if (!Array.isArray(lanes)) return [...LANES];
+  return lanes
+    .map((lane) => (typeof lane === 'string' ? lane : lane && typeof lane === 'object' ? lane.name : null))
+    .filter((name) => typeof name === 'string');
 }
 
-function reportFailureFromJson(raw, fileName) {
+// Accepts a lane value only when it is one of the configured lanes; unknown
+// values (including main/side when not configured) become null, never coerced.
+export function laneOrNull(value, lanes = LANES) {
+  if (typeof value !== 'string') return null;
+  return laneNamesOf(lanes).includes(value) ? value : null;
+}
+
+function entryLane(rawLane, fallback, laneNames) {
+  if (rawLane !== undefined && rawLane !== null && rawLane !== '') {
+    return laneOrNull(rawLane, laneNames);
+  }
+  return laneOrNull(fallback, laneNames);
+}
+
+function laneFromFileName(fileName, laneNames) {
+  const byLength = [...laneNames].sort((a, b) => b.length - a.length);
+  for (const lane of byLength) {
+    if (fileName.startsWith(`${lane}-`)) return lane;
+  }
+  return null;
+}
+
+function reportFailureFromJson(raw, fileName, laneNames) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const stateKind = classifyFailure(raw.state);
   const outcomeKind = classifyFailure(raw.outcome);
   const kind = stateKind ?? outcomeKind;
   if (!kind) return null;
-  const fileNameLane = fileName.startsWith('main-') ? 'main' : fileName.startsWith('side-') ? 'side' : null;
-  const baseId = fileName.replace(/^((main|side)-)/, '').replace(/\.(json|md)$/i, '');
+  const fileNameLane = laneFromFileName(fileName, laneNames);
+  const withoutExt = fileName.replace(/\.(json|md)$/i, '');
+  const baseId = fileNameLane && withoutExt.startsWith(`${fileNameLane}-`)
+    ? withoutExt.slice(fileNameLane.length + 1)
+    : withoutExt;
   const cardId = String(raw.id ?? raw.card_id ?? baseId);
   const reasonRaw = stateKind ? raw.state : raw.outcome;
   return {
     id: cardId,
     cardId,
     title: redact(String(raw.title ?? cardId)),
-    lane: laneOrNull(raw.lane) ?? fileNameLane,
+    lane: entryLane(raw.lane, fileNameLane, laneNames),
     kind,
     reason: String(reasonRaw ?? kind),
     source: 'report',
@@ -69,17 +198,17 @@ function reportFailureFromJson(raw, fileName) {
   };
 }
 
-function outboxFailureEntries(raw, spec) {
+function outboxFailureEntries(raw, spec, laneNames) {
   if (!raw || typeof raw !== 'object') return [];
   const entries = [];
-  const lane = laneOrNull(raw.lane) ?? spec.lane;
+  const lane = entryLane(raw.lane, spec.lane, laneNames);
   const push = (entry) => {
     if (!entry.kind) return;
     entries.push({
       id: entry.cardId,
       cardId: entry.cardId,
       title: redact(String(entry.title || entry.cardId)),
-      lane: laneOrNull(entry.lane) ?? lane,
+      lane: entryLane(entry.lane, lane, laneNames),
       kind: entry.kind,
       reason: String(entry.reason),
       source: 'outbox',
@@ -125,7 +254,27 @@ function outboxFailureEntries(raw, spec) {
   return entries;
 }
 
-async function collectFailures(queueDir, reportFiles) {
+function buildOutboxSpecs(laneDefs) {
+  const specs = [];
+  const seen = new Set();
+  const add = (file, lane, kind) => {
+    const key = `${kind}:${file}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    specs.push({ file, lane, kind });
+  };
+  for (const lane of laneDefs) {
+    add(lane.outbox, lane.name, 'current');
+    for (const file of lane.mirrorOutbox) add(file, null, 'current');
+  }
+  for (const lane of laneDefs) {
+    add(lane.queueOutbox, lane.name, 'queue');
+    for (const file of lane.mirrorQueueOutbox) add(file, null, 'queue');
+  }
+  return specs;
+}
+
+async function collectFailures(queueDir, reportFiles, laneDefs, laneNames) {
   const byId = new Map();
   const keep = (entry) => {
     if (!entry || !entry.id) return;
@@ -143,11 +292,11 @@ async function collectFailures(queueDir, reportFiles) {
   };
   for (const name of reportFiles.filter((f) => f.endsWith('.json'))) {
     const raw = await readJson(join(queueDir, 'reports', name));
-    keep(reportFailureFromJson(raw, name));
+    keep(reportFailureFromJson(raw, name, laneNames));
   }
-  for (const spec of OUTBOX_FILES) {
+  for (const spec of buildOutboxSpecs(laneDefs)) {
     const raw = await readJson(join(queueDir, spec.file));
-    for (const entry of outboxFailureEntries(raw, spec)) keep(entry);
+    for (const entry of outboxFailureEntries(raw, spec, laneNames)) keep(entry);
   }
   return Array.from(byId.values()).sort((a, b) =>
     String(b.occurredAt ?? '').localeCompare(String(a.occurredAt ?? ''))
@@ -325,7 +474,7 @@ export function deriveAlerts({ cards, counts, stopPresent, stop = null, silentMi
     alerts.push({ id: 'stop-present', severity: 'warning', kind: 'stop', lane: null, message: 'STOP file present — queue paused', since: null });
   }
   if (stop?.lanes) {
-    for (const lane of LANES) {
+    for (const lane of Object.keys(stop.lanes)) {
       if (stop.lanes[lane]?.present) {
         alerts.push({ id: `stop-present-${lane}`, severity: 'warning', kind: 'stop', lane, message: `STOP file present for lane ${lane} — lane paused`, since: null });
       }
@@ -365,10 +514,14 @@ export function deriveTotals(cards) {
   return totals;
 }
 
-function normalizeCard(card, lane) {
+function normalizeCard(card, lane, laneNames) {
+  const rawLane = card && typeof card === 'object' ? card.lane : undefined;
+  const resolvedLane = rawLane !== undefined && rawLane !== null && rawLane !== ''
+    ? laneOrNull(rawLane, laneNames)
+    : lane;
   return {
     ...card,
-    lane,
+    lane: resolvedLane,
     title: redact(String(card.title ?? card.id ?? 'Untitled card')),
     prompt: card.prompt ? redact(String(card.prompt)) : card.prompt,
     report: card.report ? redact(String(card.report)) : null,
@@ -404,21 +557,61 @@ function summarizeState(raw) {
   };
 }
 
-async function readLane(queueDir, lane) {
-  const queue = (await readJson(join(queueDir, QUEUE_FILES[lane]))) ?? { cards: [] };
-  const laneOutbox = await readJson(join(queueDir, LANE_OUTBOX_FILES[lane]));
-  const globalOutbox = await readJson(join(queueDir, 'queue-outbox.json'));
-  const outbox = laneOutbox ?? (lane === 'main' ? globalOutbox : null);
-  const currentOutbox = await readJson(join(queueDir, LANE_CURRENT_OUTBOX_FILES[lane]))
-    ?? (lane === 'main' ? await readJson(join(queueDir, 'outbox.json')) : null);
-  const state = await readJson(join(queueDir, `state-${lane}.json`));
-  const rawCards = Array.isArray(queue.cards) ? queue.cards : [];
-  const cards = applyOutboxStatuses(rawCards, outbox, currentOutbox).map((card) => normalizeCard(card, lane));
+async function readFirstJson(queueDir, files) {
+  for (const file of files) {
+    const raw = await readJson(join(queueDir, file));
+    if (raw != null) return raw;
+  }
+  return null;
+}
+
+async function readLaneQueue(queueDir, lane) {
+  const files = [];
+  for (const name of lane.queueFiles) {
+    const path = join(queueDir, name);
+    let info;
+    try {
+      info = await stat(path);
+    } catch {
+      continue;
+    }
+    const queue = await readJson(path);
+    if (!queue || typeof queue !== 'object') continue;
+    files.push({ name, mtime: info.mtimeMs ?? 0, queue });
+  }
+  if (files.length === 0) return { queueId: null, cards: [] };
+  const withId = files.filter((f) => typeof f.queue.queue_id === 'string' && f.queue.queue_id);
+  withId.sort((a, b) => b.mtime - a.mtime);
+  const queueId = withId[0]?.queue?.queue_id ?? null;
+  const cards = [];
+  const seen = new Set();
+  for (const f of files) {
+    for (const card of Array.isArray(f.queue.cards) ? f.queue.cards : []) {
+      const id = card && typeof card.id === 'string' ? card.id : null;
+      if (id) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      cards.push(card);
+    }
+  }
+  return { queueId, cards };
+}
+
+async function readLane(queueDir, lane, laneNames) {
+  const { queueId, cards: rawCards } = await readLaneQueue(queueDir, lane);
+  const outbox = await readFirstJson(queueDir, [lane.queueOutbox, ...lane.mirrorQueueOutbox]);
+  const currentOutbox = await readFirstJson(queueDir, [lane.outbox, ...lane.mirrorOutbox]);
+  let state = await readJson(join(queueDir, lane.state));
+  if (state == null && lane.legacyState && lane.legacyState !== lane.state) {
+    state = await readJson(join(queueDir, lane.legacyState));
+  }
+  const cards = applyOutboxStatuses(rawCards, outbox, currentOutbox).map((card) => normalizeCard(card, lane.name, laneNames));
   return {
     cards,
     meta: {
-      lane,
-      queueId: queue.queue_id ?? null,
+      lane: lane.name,
+      queueId,
       cardCount: cards.length,
       outbox: summarizeOutbox(outbox),
       currentOutbox: summarizeOutbox(currentOutbox),
@@ -427,20 +620,31 @@ async function readLane(queueDir, lane) {
   };
 }
 
+function stopFilesFor(lane) {
+  const files = [lane.stop];
+  if (lane.stop === `STOP-${lane.name}`) {
+    if (lane.name === 'main') files.push('STOP.main');
+    else if (lane.name === 'side') files.push('STOP.side');
+  }
+  return [...new Set(files)];
+}
+
 async function detectStop(queueDir, lane) {
-  for (const file of STOP_FILES[lane] ?? []) {
+  for (const file of stopFilesFor(lane)) {
     if (await exists(join(queueDir, file))) return { present: true, source: file };
   }
   return { present: false, source: null };
 }
 
-export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date() } = {}) {
-  const laneResults = await Promise.all(LANES.map((lane) => readLane(queueDir, lane)));
+export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date(), lanes = undefined } = {}) {
+  const laneDefs = normalizeLanes(lanes);
+  const laneNames = laneDefs.map((lane) => lane.name);
+  const laneResults = await Promise.all(laneDefs.map((lane) => readLane(queueDir, lane, laneNames)));
   const cards = laneResults.flatMap((result) => result.cards);
   const stopGlobal = await exists(join(queueDir, 'STOP'));
   const stopLanes = {};
-  for (const lane of LANES) stopLanes[lane] = await detectStop(queueDir, lane);
-  const stopPresent = stopGlobal || LANES.some((lane) => stopLanes[lane].present);
+  for (const lane of laneDefs) stopLanes[lane.name] = await detectStop(queueDir, lane);
+  const stopPresent = stopGlobal || laneDefs.some((lane) => stopLanes[lane.name].present);
   const stop = { global: stopGlobal, lanes: stopLanes };
   const status = statusFile ? await readJson(statusFile) : null;
   let reportFiles = [];
@@ -449,24 +653,27 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
   } catch {
     reportFiles = [];
   }
-  const reportCounts = { total: reportFiles.length, main: 0, side: 0, unlabeled: 0 };
+  const reportCounts = { total: reportFiles.length, unlabeled: 0 };
+  for (const name of laneNames) reportCounts[name] = 0;
+  const reportLaneByName = new Map();
   for (const name of reportFiles) {
-    if (name.startsWith('main-')) reportCounts.main += 1;
-    else if (name.startsWith('side-')) reportCounts.side += 1;
+    const lane = laneFromFileName(name, laneNames);
+    reportLaneByName.set(name, lane);
+    if (lane) reportCounts[lane] += 1;
     else reportCounts.unlabeled += 1;
   }
   const globalOutbox = await readJson(join(queueDir, 'queue-outbox.json'));
   const globalCurrentOutbox = await readJson(join(queueDir, 'outbox.json'));
-  const lanes = {};
-  LANES.forEach((lane, index) => {
-    lanes[lane] = {
+  const laneMeta = {};
+  laneDefs.forEach((lane, index) => {
+    laneMeta[lane.name] = {
       ...laneResults[index].meta,
       counts: deriveCounts(laneResults[index].cards),
-      reports: reportFiles.filter((name) => name.startsWith(`${lane}-`)).length,
-      stop: stopLanes[lane],
+      reports: reportFiles.filter((name) => reportLaneByName.get(name) === lane.name).length,
+      stop: stopLanes[lane.name],
     };
   });
-  const failures = await collectFailures(queueDir, reportFiles);
+  const failures = await collectFailures(queueDir, reportFiles, laneDefs, laneNames);
   const counts = deriveCounts(cards);
   const active = status?.active?.data && typeof status.active.data === 'object' ? status.active.data : null;
   const sessions = extractSessions(status).map((session) => normalizeSession(session, active)).filter(Boolean);
@@ -475,6 +682,7 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     collectorVersion: COLLECTOR_VERSION,
     sampledAt: now.toISOString(),
     stale: false,
+    lanes: laneMeta,
     host: {
       queueDir,
       stopPresent,
@@ -485,7 +693,7 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
       reports: reportCounts,
       outbox: summarizeOutbox(globalOutbox),
       currentOutbox: summarizeOutbox(globalCurrentOutbox),
-      lanes,
+      lanes: laneMeta,
     },
     queue: { counts, cards, stopPresent, stop },
     failures,

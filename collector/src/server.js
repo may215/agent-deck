@@ -1,7 +1,8 @@
 // Agent Deck collector server — binds 127.0.0.1 by default, read-only.
 // GET /health, /version, /api/snapshot, /api/stream (SSE).
 import { createServer } from 'node:http';
-import { collectSnapshot, COLLECTOR_VERSION, CONTRACT_VERSION } from './collector.js';
+import { readFileSync } from 'node:fs';
+import { collectSnapshot, normalizeLanes, COLLECTOR_VERSION, CONTRACT_VERSION } from './collector.js';
 
 const host = process.env.AGENT_DECK_HOST ?? '127.0.0.1';
 const port = Number(process.env.AGENT_DECK_PORT ?? 4311);
@@ -9,6 +10,31 @@ const queueDir = process.env.AGENT_DECK_QUEUE_DIR ?? process.cwd();
 const statusFile = process.env.AGENT_DECK_STATUS_FILE ?? null;
 const token = process.env.AGENT_DECK_TOKEN ?? null;
 const pollMs = Number(process.env.AGENT_DECK_POLL_MS ?? 5000);
+
+// Optional lane configuration: AGENT_DECK_LANES (JSON array/object) or
+// AGENT_DECK_LANES_FILE (path to a JSON file). Invalid config falls back to
+// the default main/side lanes; raw config values are never logged.
+function loadLaneConfig() {
+  const inline = process.env.AGENT_DECK_LANES;
+  if (typeof inline === 'string' && inline.trim()) {
+    try {
+      return JSON.parse(inline);
+    } catch {
+      return undefined;
+    }
+  }
+  const file = process.env.AGENT_DECK_LANES_FILE;
+  if (typeof file === 'string' && file.trim()) {
+    try {
+      return JSON.parse(readFileSync(file.trim(), 'utf8'));
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+const lanes = normalizeLanes(loadLaneConfig());
 
 if (host !== '127.0.0.1' && host !== 'localhost' && !token) {
   console.error('Refusing non-localhost bind without AGENT_DECK_TOKEN.');
@@ -29,7 +55,7 @@ function snapshotSignature(snap) {
 }
 
 async function snapshot() {
-  return collectSnapshot({ queueDir, statusFile });
+  return collectSnapshot({ queueDir, statusFile, lanes });
 }
 
 setInterval(async () => {
@@ -66,5 +92,5 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`Agent Deck collector ${COLLECTOR_VERSION} on http://${host}:${port} queue=${queueDir} read-only`);
+  console.log(`Agent Deck collector ${COLLECTOR_VERSION} on http://${host}:${port} queue=${queueDir} lanes=${lanes.map((lane) => lane.name).join(',')} read-only`);
 });

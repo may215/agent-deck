@@ -6,7 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectSnapshot, deriveCounts, deriveTotals, redact, applyOutboxStatuses } from '../src/collector.js';
+import {
+  collectSnapshot,
+  deriveCounts,
+  deriveTotals,
+  redact,
+  applyOutboxStatuses,
+  normalizeLanes,
+  DEFAULT_LANES,
+  laneOrNull,
+} from '../src/collector.js';
 
 const queueDir = new URL('./fixtures/queue', import.meta.url).pathname;
 const now = new Date('2026-12-30T09:00:00.000Z');
@@ -475,5 +484,354 @@ test('modelSwitches: cards and sessions map modelSwitches/modelHistory with reda
     assert.deepEqual(sessions.ses_empty.modelSwitches, []);
   } finally {
     await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('lane config: defaults match legacy main/side, invalid config falls back, duplicates dropped', async () => {
+  assert.deepEqual(normalizeLanes(undefined), DEFAULT_LANES);
+  assert.deepEqual(normalizeLanes(null).map((l) => l.name), ['main', 'side']);
+  assert.deepEqual(normalizeLanes('garbage').map((l) => l.name), ['main', 'side']);
+  assert.deepEqual(normalizeLanes({ lanes: 'nope' }).map((l) => l.name), ['main', 'side']);
+  assert.deepEqual(normalizeLanes(['BAD NAME', '../evil', '', 42]).map((l) => l.name), ['main', 'side']);
+  assert.deepEqual(normalizeLanes(['a'.repeat(32)]).map((l) => l.name), ['main', 'side']);
+  assert.deepEqual(normalizeLanes(['a'.repeat(31)]).map((l) => l.name), ['a'.repeat(31)]);
+  assert.deepEqual(normalizeLanes({ lanes: ['alpha'] }).map((l) => l.name), ['alpha']);
+
+  const [mainLane, sideLane] = normalizeLanes(undefined);
+  assert.deepEqual(mainLane.queueFiles, ['queue-main.json', 'queue.json']);
+  assert.equal(mainLane.outbox, 'outbox-main.json');
+  assert.deepEqual(mainLane.mirrorOutbox, ['outbox.json']);
+  assert.equal(mainLane.queueOutbox, 'queue-outbox-main.json');
+  assert.deepEqual(mainLane.mirrorQueueOutbox, ['queue-outbox.json']);
+  assert.equal(mainLane.state, 'state-main.json');
+  assert.equal(mainLane.legacyState, 'bridge-state.json');
+  assert.equal(mainLane.stop, 'STOP-main');
+  assert.deepEqual(sideLane.queueFiles, ['queue-side.json']);
+  assert.equal(sideLane.stop, 'STOP-side');
+
+  const dupes = normalizeLanes(['alpha', 'alpha', { name: 'beta', outbox: 'out-exp.json' }, { name: 'beta' }]);
+  assert.deepEqual(dupes.map((l) => l.name), ['alpha', 'beta']);
+  assert.equal(dupes.find((l) => l.name === 'beta').outbox, 'out-exp.json');
+
+  const [gamma] = normalizeLanes(['gamma-1']);
+  assert.deepEqual(gamma.queueFiles, ['queue-gamma-1.json']);
+  assert.deepEqual(gamma.inboxFiles, ['inbox-gamma-1.json']);
+  assert.equal(gamma.outbox, 'outbox-gamma-1.json');
+  assert.deepEqual(gamma.mirrorOutbox, []);
+  assert.equal(gamma.queueOutbox, 'queue-outbox-gamma-1.json');
+  assert.deepEqual(gamma.mirrorQueueOutbox, []);
+  assert.equal(gamma.state, 'state-gamma-1.json');
+  assert.equal(gamma.legacyState, null);
+  assert.equal(gamma.stop, 'STOP-gamma-1');
+
+  // Invalid config passed to collectSnapshot behaves exactly like absent lanes.
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-laneconfig-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({ cards: [{ id: 'm1', title: 'Main', status: 'waiting' }] }));
+    await writeFile(join(dir, 'queue-side.json'), JSON.stringify({ cards: [{ id: 's1', title: 'Side', status: 'waiting' }] }));
+    const snap = await collectSnapshot({ queueDir: dir, now, lanes: ['../evil', 'BAD NAME'] });
+    assert.deepEqual(Object.keys(snap.host.lanes).sort(), ['main', 'side']);
+    assert.deepEqual(Object.keys(snap.lanes).sort(), ['main', 'side']);
+    assert.deepEqual(snap.queue.counts, { waiting: 2, running: 0, parked: 0, doneToday: 0, totalToday: 2 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('unsafe lane file overrides are ignored and fall back to derived defaults', async () => {
+  const [qa] = normalizeLanes([{
+    name: 'qa',
+    queueFiles: ['../escape.json', '/etc/passwd', 'a\\b.json', 'ok-queue.json', 'C:\\win.json', '..', 'ok-queue.json'],
+    outbox: '../outbox-qa.json',
+    mirrorOutbox: ['../bad.json', 'mirror-ok.json'],
+    queueOutbox: '/tmp/queue-outbox-qa.json',
+    mirrorQueueOutbox: ['..\\bad.json'],
+    state: 'C:\\state-qa.json',
+    legacyState: '../legacy.json',
+    stop: '../STOP-qa',
+  }]);
+  assert.deepEqual(qa.queueFiles, ['ok-queue.json']);
+  assert.equal(qa.outbox, 'outbox-qa.json');
+  assert.deepEqual(qa.mirrorOutbox, ['mirror-ok.json']);
+  assert.equal(qa.queueOutbox, 'queue-outbox-qa.json');
+  assert.deepEqual(qa.mirrorQueueOutbox, []);
+  assert.equal(qa.state, 'state-qa.json');
+  assert.equal(qa.legacyState, null);
+  assert.equal(qa.stop, 'STOP-qa');
+
+  const [allUnsafe] = normalizeLanes([{
+    name: 'ops',
+    queueFiles: ['../x.json', '..'],
+    outbox: '/abs/outbox.json',
+    queueOutbox: '..\\q.json',
+    state: '../state.json',
+    stop: '/STOP',
+  }]);
+  assert.deepEqual(allUnsafe.queueFiles, ['queue-ops.json']);
+  assert.equal(allUnsafe.outbox, 'outbox-ops.json');
+  assert.equal(allUnsafe.queueOutbox, 'queue-outbox-ops.json');
+  assert.equal(allUnsafe.state, 'state-ops.json');
+  assert.equal(allUnsafe.stop, 'STOP-ops');
+
+  // Safe override is actually read; the unsafe outbox/state overrides fall back.
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-safeoverride-'));
+  try {
+    await writeFile(join(dir, 'ok-queue.json'), JSON.stringify({ queue_id: 'q-ops', cards: [{ id: 'o1', title: 'Ops card' }] }));
+    await writeFile(join(dir, 'outbox-ops.json'), JSON.stringify({ id: 'o1', lane: 'ops', state: 'running' }));
+    await writeFile(join(dir, 'queue-outbox-ops.json'), JSON.stringify({ lane: 'ops', state: 'running', results: [] }));
+    await writeFile(join(dir, 'state-ops.json'), JSON.stringify({ lane: 'ops', processed: ['a'], rejected: [] }));
+    const snap = await collectSnapshot({
+      queueDir: dir,
+      now,
+      lanes: [{ name: 'ops', queueFiles: ['../escape.json', 'ok-queue.json'], outbox: '../evil.json', state: '/abs/state.json' }],
+    });
+    assert.deepEqual(Object.keys(snap.host.lanes), ['ops']);
+    assert.equal(snap.host.lanes.ops.queueId, 'q-ops');
+    assert.equal(snap.host.lanes.ops.currentOutbox.id, 'o1');
+    assert.equal(snap.host.lanes.ops.state.processed, 1);
+    assert.equal(snap.queue.cards.length, 1);
+    assert.equal(snap.queue.cards[0].lane, 'ops');
+    assert.equal(snap.queue.cards[0].status, 'running');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('three configured lanes: all lanes read and counts reconcile across main, side and custom qa', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-threelanes-'));
+  try {
+    const mainQueue = JSON.stringify({ queue_id: 'q-main', cards: [{ id: 'm1', title: 'Main one' }, { id: 'm2', title: 'Main two' }] });
+    const sideQueue = JSON.stringify({ queue_id: 'q-side', cards: [{ id: 's1', title: 'Side one', status: 'waiting' }] });
+    const qaQueue = JSON.stringify({
+      queue_id: 'q-qa',
+      cards: [
+        { id: 'qa1', title: 'QA one' },
+        { id: 'qa2', title: 'QA two' },
+        { id: 'qa3', title: 'QA three' },
+      ],
+    });
+    const qaQueueOutbox = JSON.stringify({ lane: 'qa', queue_id: 'q-qa', state: 'running', results: [{ id: 'qa1', state: 'done' }], updated_at: '2026-12-30T18:00:00.000Z' });
+    const qaCurrentOutbox = JSON.stringify({ id: 'qa3', lane: 'qa', state: 'running', updated_at: '2026-12-30T18:00:02.000Z' });
+    const qaState = JSON.stringify({ lane: 'qa', processed: ['p1', 'p2', 'p3', 'p4'], rejected: [] });
+    await writeFile(join(dir, 'queue.json'), mainQueue);
+    await writeFile(join(dir, 'queue-outbox-main.json'), JSON.stringify({ lane: 'main', queue_id: 'q-main', state: 'running', results: [{ id: 'm1' }] }));
+    await writeFile(join(dir, 'queue-side.json'), sideQueue);
+    await writeFile(join(dir, 'queue-outbox-side.json'), JSON.stringify({ lane: 'side', queue_id: 'q-side', state: 'completed', results: [] }));
+    await writeFile(join(dir, 'queue-qa.json'), qaQueue);
+    await writeFile(join(dir, 'queue-outbox-qa.json'), qaQueueOutbox);
+    await writeFile(join(dir, 'outbox-qa.json'), qaCurrentOutbox);
+    await writeFile(join(dir, 'state-qa.json'), qaState);
+    await mkdir(join(dir, 'reports'), { recursive: true });
+    await writeFile(join(dir, 'reports', 'main-a.json'), '{}');
+    await writeFile(join(dir, 'reports', 'side-b.json'), '{}');
+    await writeFile(join(dir, 'reports', 'qa-c.json'), '{}');
+    await writeFile(join(dir, 'reports', 'qa-d.md'), '');
+    await writeFile(join(dir, 'reports', 'other-e.json'), '{}');
+
+    const snap = await collectSnapshot({ queueDir: dir, now, lanes: ['main', 'side', 'qa'] });
+    assert.deepEqual(Object.keys(snap.host.lanes), ['main', 'side', 'qa']);
+    assert.deepEqual(Object.keys(snap.lanes), ['main', 'side', 'qa']);
+    assert.deepEqual(snap.queue.counts, { waiting: 2, running: 2, parked: 0, doneToday: 2, totalToday: 6 });
+    const statuses = Object.fromEntries(snap.queue.cards.map((c) => [c.id, `${c.lane}:${c.status}`]));
+    assert.deepEqual(statuses, {
+      m1: 'main:done',
+      m2: 'main:running',
+      s1: 'side:waiting',
+      qa1: 'qa:done',
+      qa2: 'qa:waiting',
+      qa3: 'qa:running',
+    });
+    const laneTotals = Object.values(snap.host.lanes).reduce((sum, lane) => sum + lane.counts.totalToday, 0);
+    assert.equal(laneTotals, snap.queue.counts.totalToday);
+    assert.equal(snap.queue.cards.length, snap.queue.counts.totalToday);
+    assert.equal(snap.host.lanes.qa.queueId, 'q-qa');
+    assert.equal(snap.host.lanes.qa.outbox.state, 'running');
+    assert.equal(snap.host.lanes.qa.currentOutbox.id, 'qa3');
+    assert.equal(snap.host.lanes.qa.state.processed, 4);
+    assert.equal(snap.host.lanes.qa.reports, 2);
+    assert.equal(snap.host.lanes.main.reports, 1);
+    assert.equal(snap.host.lanes.side.reports, 1);
+    assert.deepEqual(snap.host.reports, { total: 5, unlabeled: 1, main: 1, side: 1, qa: 2 });
+    // Read-only guarantee for the custom lane files.
+    assert.equal(await readFile(join(dir, 'queue-qa.json'), 'utf8'), qaQueue);
+    assert.equal(await readFile(join(dir, 'queue-outbox-qa.json'), 'utf8'), qaQueueOutbox);
+    assert.equal(await readFile(join(dir, 'outbox-qa.json'), 'utf8'), qaCurrentOutbox);
+    assert.equal(await readFile(join(dir, 'state-qa.json'), 'utf8'), qaState);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('per-lane STOP for a custom lane and global STOP are generalized over configured lanes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-customstop-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({ cards: [{ id: 'm1', title: 'Main', status: 'waiting' }] }));
+    await writeFile(join(dir, 'queue-side.json'), JSON.stringify({ cards: [{ id: 's1', title: 'Side', status: 'waiting' }] }));
+    await writeFile(join(dir, 'queue-qa.json'), JSON.stringify({ cards: [{ id: 'q1', title: 'QA', status: 'waiting' }] }));
+    await writeFile(join(dir, 'STOP-qa'), '');
+    let snap = await collectSnapshot({ queueDir: dir, now, lanes: ['main', 'side', 'qa'] });
+    assert.equal(snap.host.stopPresent, true);
+    assert.equal(snap.host.stop.global, false);
+    assert.deepEqual(Object.keys(snap.host.stop.lanes), ['main', 'side', 'qa']);
+    assert.deepEqual(snap.host.stop.lanes.qa, { present: true, source: 'STOP-qa' });
+    assert.equal(snap.host.stop.lanes.main.present, false);
+    assert.equal(snap.host.stop.lanes.side.present, false);
+    let stopAlerts = snap.alerts.filter((a) => a.kind === 'stop');
+    assert.equal(stopAlerts.length, 1);
+    assert.equal(stopAlerts[0].id, 'stop-present-qa');
+    assert.equal(stopAlerts[0].lane, 'qa');
+
+    await writeFile(join(dir, 'STOP'), '');
+    snap = await collectSnapshot({ queueDir: dir, now, lanes: ['main', 'side', 'qa'] });
+    assert.equal(snap.host.stop.global, true);
+    stopAlerts = snap.alerts.filter((a) => a.kind === 'stop');
+    assert.equal(stopAlerts.length, 2);
+    assert.ok(stopAlerts.some((a) => a.id === 'stop-present' && a.lane === null));
+    assert.ok(stopAlerts.some((a) => a.id === 'stop-present-qa' && a.lane === 'qa'));
+
+    // Custom stop filename override is honored.
+    await writeFile(join(dir, 'STOP-alpha-custom'), '');
+    snap = await collectSnapshot({
+      queueDir: dir,
+      now,
+      lanes: [{ name: 'alpha', stop: 'STOP-alpha-custom' }],
+    });
+    assert.deepEqual(Object.keys(snap.host.lanes), ['alpha']);
+    assert.equal(snap.host.stop.lanes.alpha.present, true);
+    assert.equal(snap.host.stop.lanes.alpha.source, 'STOP-alpha-custom');
+    assert.ok(snap.alerts.some((a) => a.id === 'stop-present-alpha' && a.lane === 'alpha'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('unknown lane values become null and are never coerced to main', async () => {
+  assert.equal(laneOrNull('side', ['main', 'side', 'qa']), 'side');
+  assert.equal(laneOrNull('ghost', ['main', 'side']), null);
+  assert.equal(laneOrNull('main', ['alpha']), null);
+  assert.equal(laneOrNull('main'), 'main');
+
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-unknownlane-'));
+  try {
+    await writeFile(join(dir, 'queue-alpha.json'), JSON.stringify({
+      cards: [
+        { id: 'a1', title: 'Configured lane', lane: 'alpha' },
+        { id: 'a2', title: 'Main not configured', lane: 'main' },
+        { id: 'a3', title: 'No lane field' },
+        { id: 'a4', title: 'Ghost lane', lane: 'ghost' },
+      ],
+    }));
+    await mkdir(join(dir, 'reports'), { recursive: true });
+    await writeFile(join(dir, 'reports', 'main-z.json'), JSON.stringify({ id: 'z1', state: 'failed', updated_at: '2026-12-30T10:00:00.000Z' }));
+    const snap = await collectSnapshot({ queueDir: dir, now, lanes: ['alpha'] });
+    const byId = Object.fromEntries(snap.queue.cards.map((c) => [c.id, c.lane]));
+    assert.deepEqual(byId, { a1: 'alpha', a2: null, a3: 'alpha', a4: null });
+    assert.equal(snap.host.reportCount, 1);
+    assert.equal(snap.host.reports.unlabeled, 1);
+    assert.equal(snap.host.reports.alpha, 0);
+    assert.equal(snap.host.reports.main, undefined);
+    assert.equal(snap.failures.length, 1);
+    assert.equal(snap.failures[0].id, 'z1');
+    assert.equal(snap.failures[0].lane, null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('default main migrates legacy bridge-state.json; custom lanes do not read it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-legacystate-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({ cards: [] }));
+    await writeFile(join(dir, 'bridge-state.json'), JSON.stringify({ processed: ['a', 'b'], rejected: ['c'] }));
+    let snap = await collectSnapshot({ queueDir: dir, now });
+    assert.deepEqual(snap.host.lanes.main.state, { processed: 2, rejected: 1 });
+    assert.deepEqual(snap.host.lanes.side.state, { processed: 0, rejected: 0 });
+    snap = await collectSnapshot({ queueDir: dir, now, lanes: ['alpha'] });
+    assert.deepEqual(Object.keys(snap.host.lanes), ['alpha']);
+    assert.deepEqual(snap.host.lanes.alpha.state, { processed: 0, rejected: 0 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function spawnCollector(dir, envExtra = {}) {
+  const port = await new Promise((resolve, reject) => {
+    const probe = createNetServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const freePort = probe.address().port;
+      probe.close(() => resolve(freePort));
+    });
+  });
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/server.js', import.meta.url))], {
+    env: {
+      ...process.env,
+      AGENT_DECK_PORT: String(port),
+      AGENT_DECK_QUEUE_DIR: dir,
+      AGENT_DECK_POLL_MS: '5000',
+      AGENT_DECK_LANES: '',
+      AGENT_DECK_LANES_FILE: '',
+      ...envExtra,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  await new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => reject(new Error(`collector did not start: ${output}`)), 4000);
+    child.stdout.on('data', (chunk) => {
+      output += String(chunk);
+      if (output.includes('Agent Deck collector')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`collector exited early code=${code}: ${output}`));
+    });
+  });
+  return {
+    port,
+    stop: async () => {
+      child.kill('SIGTERM');
+      await exited;
+    },
+  };
+}
+
+test('server reads AGENT_DECK_LANES_FILE lanes and falls back to main/side on invalid AGENT_DECK_LANES', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-serverlanes-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({ cards: [{ id: 'm1', title: 'Main', status: 'waiting' }] }));
+    await writeFile(join(dir, 'queue-qa.json'), JSON.stringify({ cards: [{ id: 'q1', title: 'QA lane card', status: 'waiting' }] }));
+    const lanesFile = join(dir, 'lanes.json');
+    await writeFile(lanesFile, JSON.stringify(['main', 'qa']));
+
+    const fromFile = await spawnCollector(dir, { AGENT_DECK_LANES_FILE: lanesFile });
+    try {
+      const res = await fetch(`http://127.0.0.1:${fromFile.port}/api/snapshot`);
+      assert.equal(res.status, 200);
+      const snap = await res.json();
+      assert.deepEqual(Object.keys(snap.host.lanes).sort(), ['main', 'qa']);
+      assert.deepEqual(Object.keys(snap.lanes).sort(), ['main', 'qa']);
+      assert.equal(snap.queue.cards.length, 2);
+      assert.equal(snap.queue.cards.find((c) => c.id === 'q1').lane, 'qa');
+    } finally {
+      await fromFile.stop();
+    }
+
+    const invalid = await spawnCollector(dir, { AGENT_DECK_LANES: '{not-json' });
+    try {
+      const res = await fetch(`http://127.0.0.1:${invalid.port}/api/snapshot`);
+      assert.equal(res.status, 200);
+      const snap = await res.json();
+      assert.deepEqual(Object.keys(snap.host.lanes).sort(), ['main', 'side']);
+      assert.deepEqual(Object.keys(snap.lanes).sort(), ['main', 'side']);
+    } finally {
+      await invalid.stop();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
