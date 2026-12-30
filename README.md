@@ -20,7 +20,49 @@
 
 Agent Deck shows what your coding agents are actually doing, in real time: which card is running, what is waiting, what is stuck, how many tokens burned, and whether a "done" report was verified against live evidence. Local-first, read-only by default, no telemetry, no cloud, no account.
 
-![Agent Deck demo](docs/screenshots/overview-light.png)
+## Screenshots
+
+All screenshots are captured from Agent Deck's built-in Demo mode with fictional data only (Hebrew RTL, light Liquid Glass theme). No real queue, session, token, or personal data is shown.
+
+### Overview — סקירה
+Host health, the running card, queue totals, alerts and the agent communication map.
+
+![Overview screen in Hebrew, light theme, fictional demo data](docs/screenshots/overview-light.png)
+
+### Queue — תור משימות
+Waiting, running, parked and done cards with budgets, stop conditions and filters.
+
+![Queue board in Hebrew, light theme, fictional demo data](docs/screenshots/queue-light.png)
+
+### Sessions — סשנים וסוכנים
+Session and subagent tree, context fill, tool calls and per-agent model and tokens.
+
+![Sessions and agents in Hebrew, light theme, fictional demo data](docs/screenshots/sessions-light.png)
+
+### Tokens — טוקנים ועלות
+Token totals by card, agent and model, cache hit rate, budgets, burn rate and export.
+
+![Tokens and cost in Hebrew, light theme, fictional demo data](docs/screenshots/tokens-light.png)
+
+### Reports — דוחות ואימות
+Claimed vs verified completion, mismatch queue and the evidence checklist.
+
+![Reports and verification in Hebrew, light theme, fictional demo data](docs/screenshots/reports-light.png)
+
+### Needs me — דורש טיפול
+Open permission prompts, questions, errors, stuck cards and quota warnings in one inbox.
+
+![Needs-me inbox in Hebrew, light theme, fictional demo data](docs/screenshots/needs-me-light.png)
+
+### Metrics — מדדים וגרפים
+Throughput, cycle time, success rate, token trends and activity heatmap.
+
+![Metrics and graphs in Hebrew, light theme, fictional demo data](docs/screenshots/metrics-light.png)
+
+### Settings — הגדרות
+Language, light/dark palettes, fonts, alerts, quotas, messaging routes and collector health.
+
+![Settings in Hebrew, light theme, fictional demo data](docs/screenshots/settings-light.png)
 
 ## Why
 
