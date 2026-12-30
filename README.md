@@ -96,3 +96,15 @@ MIT — see [LICENSE](LICENSE).
 **Agent Deck — דק חי לסוכני קוד: תור, סשנים, טוקנים, והושלם־מאומת.**
 
 רואים בזמן אמת מה הסוכנים עושים: איזה כרטיס רץ, מה מחכה, מה תקוע, כמה טוקנים נשרפו, והאם דוח "הושלם" אומת מול ראיות חיות. מקומי, קריאה בלבד כברירת מחדל, בלי טלמטריה ובלי ענן. ממשק עברית RTL מלא ואנגלית מלאה, עיצוב Liquid Glass בהיר וכהה, ניהול צבעים ופונטים, התראות תקיעה, ומצב דמו עם נתונים בדויים. התקנה: `npx agent-deck`. רישיון MIT.
+
+## FAQ
+
+**What is Agent Deck?** A local-first observability dashboard for AI coding agents. It monitors agent sessions, subagents, card/task queues, token usage and cost, context-window fill, stuck or looping agents, permission prompts, and claimed-vs-verified task completion.
+
+**Which AI coding tools does it support?** OpenCode first, with a documented generic queue contract. Claude Code and Codex CLI adapters are on the roadmap, then multi-tool and multi-host (local machine + remote servers over Tailscale) views.
+
+**How is it different from token-usage trackers?** Token and cost tracking is one layer. Agent Deck also shows the work queue, what needs the human now, quota burn-down, metrics and graphs, Slack/Discord/Telegram alerts, and an audit trail that separates "done" claims from verified evidence.
+
+**Does it send my code or prompts anywhere?** No. Local-first, read-only collector, no telemetry, no cloud account. Secrets are redacted and never displayed or exported.
+
+**Keywords:** AI coding agents, agent dashboard, agent observability, LLM observability, OpenCode dashboard, Claude Code monitoring, Codex monitoring, subagent tracking, token usage, token cost tracking, context window, quota tracking, task queue, verified done, MCP, local-first, Hebrew RTL, Liquid Glass.
