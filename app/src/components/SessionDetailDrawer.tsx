@@ -14,6 +14,7 @@ import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/for
 import {validateSessionContext} from '../lib/quotasAndContext.ts';
 import {LiquidProgressBar, StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
 import {ModelTag} from './ModelTag.tsx';
+import {ModelSwitchHistory} from './ModelSwitchHistory.tsx';
 
 interface SessionDetailDrawerProps {
   session: AgentSession | null;
@@ -233,6 +234,11 @@ export function SessionDetailDrawer({
             </dd>
           </div>
         </dl>
+
+        {/* Model Switch History */}
+        <div className="border-t border-[var(--surface-divider)] pt-4">
+          <ModelSwitchHistory source={session} t={t} />
+        </div>
 
         {/* Context % Bar with >80% Warning */}
         <div className="flex flex-col gap-2 border-t border-[var(--surface-divider)] pt-4">

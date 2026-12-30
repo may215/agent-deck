@@ -48,6 +48,12 @@ The UI consumes ONE snapshot object (poll or SSE `snapshot` event). The collecto
 }
 ```
 
+Model data rules:
+- `model` is the only source of a card/session model. When missing/blank the UI shows the localized `Unknown` / `לא ידוע` tag and the model breakdown groups it under a single `__unknown__` row; the model is never guessed from agent/project/id.
+- `modelSwitches` is optional on cards, sessions and historical sessions: an array of `{ at: string | null, from: string | null, to: string | null }` (ISO timestamp + model ids, or `null` for unknown fields; null fields render as localized `Unknown`, never invented).
+- `modelSwitches: null` or omitted = no source -> UI shows the localized "Unknown — no model history source" state. `modelSwitches: []` = source present with no switches -> UI shows the localized "No model switches recorded" state. Never infer switches from `model`.
+- Malformed entries (non-objects) are ignored, non-string/empty fields become `null`, and source order is preserved.
+
 Rules:
 - Read-only v1: no endpoint mutates queue, STOP, sessions, or files.
 - Secrets never appear: no API keys, passwords, env values; collector redacts secret patterns in report/tool text.

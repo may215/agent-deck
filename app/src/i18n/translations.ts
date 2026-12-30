@@ -59,6 +59,10 @@ export interface TranslationDict {
   modelLabel: string;
   modelUnknown: string;
   modelUnknownNoSource: string;
+  modelSwitchesTitle: string;
+  modelSwitchesNone: string;
+  modelSwitchesUnknown: string;
+  modelSwitchesCount: string;
   startedAtLabel: string;
   elapsedLabel: string;
   lastActivityLabel: string;
@@ -729,6 +733,10 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     modelLabel: 'מודל',
     modelUnknown: 'לא ידוע',
     modelUnknownNoSource: 'אין מקור למודל',
+    modelSwitchesTitle: 'החלפות מודל בהיסטוריה',
+    modelSwitchesNone: 'לא תועדו החלפות מודל',
+    modelSwitchesUnknown: 'לא ידוע — אין מקור להיסטוריית מודלים',
+    modelSwitchesCount: 'החלפות שתועדו',
     startedAtLabel: 'התחיל ב',
     elapsedLabel: 'זמן שחלף',
     lastActivityLabel: 'פעילות אחרונה',
@@ -1396,6 +1404,10 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     modelLabel: 'Model',
     modelUnknown: 'Unknown',
     modelUnknownNoSource: 'No model source',
+    modelSwitchesTitle: 'Model switches in history',
+    modelSwitchesNone: 'No model switches recorded',
+    modelSwitchesUnknown: 'Unknown — no model history source',
+    modelSwitchesCount: 'Recorded switches',
     startedAtLabel: 'Started',
     elapsedLabel: 'Elapsed',
     lastActivityLabel: 'Last activity',

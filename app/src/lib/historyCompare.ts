@@ -1,8 +1,50 @@
 import type {
   ConfigHealthCheck,
   HistoricalSessionRecord,
+  ModelSwitchEvent,
   ReplayTraceEvent,
 } from '../types/snapshot.ts';
+
+export interface ModelSwitchSummary {
+  status: 'unknown' | 'known';
+  switches: ModelSwitchEvent[];
+  count: number;
+}
+
+function normalizeSummaryField(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * null/undefined (or non-array) modelSwitches -> 'unknown' (no source).
+ * An array (even empty) -> 'known' with sanitized entries: non-object entries
+ * are dropped, non-string/empty/whitespace fields become null, source order is
+ * preserved, and values are never invented or inferred from session.model.
+ */
+export function getModelSwitchSummary(
+  source: {modelSwitches?: ModelSwitchEvent[] | null} | null | undefined
+): ModelSwitchSummary {
+  const raw: unknown = source?.modelSwitches;
+  if (raw === null || raw === undefined || !Array.isArray(raw)) {
+    return {status: 'unknown', switches: [], count: 0};
+  }
+
+  const switches: ModelSwitchEvent[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    switches.push({
+      at: normalizeSummaryField(record.at),
+      from: normalizeSummaryField(record.from),
+      to: normalizeSummaryField(record.to),
+    });
+  }
+
+  return {status: 'known', switches, count: switches.length};
+}
 
 export function getReplayStepState(
   session: HistoricalSessionRecord,

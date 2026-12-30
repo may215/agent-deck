@@ -6,6 +6,7 @@ import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/for
 import {sanitizeCardChanges} from '../lib/quotasAndContext.ts';
 import {LiquidProgressBar, StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
 import {ModelTag, getModelLabel} from './ModelTag.tsx';
+import {ModelSwitchHistory} from './ModelSwitchHistory.tsx';
 import type {PendingControlModalRequest} from './ControlConfirmModal.tsx';
 
 interface CardDetailDrawerProps {
@@ -221,6 +222,11 @@ export function CardDetailDrawer({
             </dd>
           </div>
         </dl>
+
+        {/* Model Switch History */}
+        <div className="border-t border-[var(--surface-divider)] pt-4">
+          <ModelSwitchHistory source={card} t={t} />
+        </div>
 
         {/* Last Activity, Current Step, Stop Condition */}
         <div className="flex flex-col gap-3 border-t border-[var(--surface-divider)] pt-4 text-sm leading-5">

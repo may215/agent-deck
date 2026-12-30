@@ -23,12 +23,15 @@ import {
   applyHistoryRetention,
   buildOvernightReport,
   computeSessionCompareDeltas,
+  getModelSwitchSummary,
   getReplayStepState,
   summarizeConfigHealth,
   toggleCompareSessionSelection,
 } from '../lib/historyCompare.ts';
 import {formatInteger, formatUsd} from '../lib/format.ts';
 import {GlassCard, StatusCapsule} from '../components/GlassPrimitives.tsx';
+import {ModelTag} from '../components/ModelTag.tsx';
+import {ModelSwitchHistory} from '../components/ModelSwitchHistory.tsx';
 
 interface HistoryOpsScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -343,6 +346,7 @@ export function HistoryOpsScreen({
             {sessions.map((ses) => {
               const isSelectedForReplay = activeSession?.id === ses.id;
               const isCheckedCompare = compareIds.includes(ses.id);
+              const switchSummary = getModelSwitchSummary(ses);
               return (
                 <div
                   key={ses.id}
@@ -368,6 +372,17 @@ export function HistoryOpsScreen({
                       </div>
                       <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
                         {ses.id} · {ses.project} · {ses.agent}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        <ModelTag model={ses.model} t={t} />
+                        {switchSummary.status === 'known' && (
+                          <span
+                            data-model-switches-count={switchSummary.count}
+                            className="font-mono text-[11px] tabular-nums text-indigo-800 dark:text-indigo-200"
+                          >
+                            {t.modelSwitchesCount}: {switchSummary.count}
+                          </span>
+                        )}
                       </div>
                     </button>
 
@@ -411,6 +426,12 @@ export function HistoryOpsScreen({
             </div>
             {activeSession && renderOutcomeCapsule(activeSession.outcome)}
           </div>
+
+          {activeSession && (
+            <div className="rounded-xl border border-[var(--surface-divider)] p-3">
+              <ModelSwitchHistory source={activeSession} t={t} locale={locale} compact />
+            </div>
+          )}
 
           {activeSession && activeSession.replayEvents.length > 0 && (
             <>

@@ -366,6 +366,7 @@ export interface HistoricalSessionRecord {
   outcome: 'verified' | 'mismatch' | 'unverified' | 'running' | 'error';
   toolCallsCount: number;
   replayEvents: ReplayTraceEvent[];
+  modelSwitches?: ModelSwitchEvent[] | null;
 }
 
 export interface ConfigHealthCheck {
