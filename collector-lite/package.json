@@ -1,0 +1,15 @@
+{
+  "name": "agent-deck-collector-lite",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone zero-dependency Agent Deck collector-lite (env-only, Tailscale-only, Shabbat guard)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/collector-lite.test.js"
+  },
+  "license": "MIT"
+}

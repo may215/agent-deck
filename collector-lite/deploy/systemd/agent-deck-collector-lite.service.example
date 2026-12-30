@@ -1,0 +1,31 @@
+# Replace every /ABSOLUTE/PATH/TO placeholder before use.
+# Put AGENT_DECK_DATA_DIR and, for Tailscale binds, AGENT_DECK_TOKEN in
+# /etc/agent-deck/collector-lite.env (root-owned, mode 0600). No token literals here.
+[Unit]
+Description=Agent Deck Collector Lite
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agentdeck
+Group=agentdeck
+EnvironmentFile=/etc/agent-deck/collector-lite.env
+ExecStart=/usr/bin/node /ABSOLUTE/PATH/TO/collector-lite/src/server.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadOnlyPaths=/ABSOLUTE/PATH/TO/agent-deck-data
+
+[Install]
+WantedBy=multi-user.target

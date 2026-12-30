@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Replace every /ABSOLUTE/PATH/TO placeholder before use. Binds loopback only. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agentdeck.collector-lite</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/ABSOLUTE/PATH/TO/node</string>
+    <string>/ABSOLUTE/PATH/TO/collector-lite/src/server.js</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AGENT_DECK_DATA_DIR</key>
+    <string>/ABSOLUTE/PATH/TO/agent-deck-data</string>
+    <key>AGENT_DECK_HOST</key>
+    <string>127.0.0.1</string>
+    <key>AGENT_DECK_PORT</key>
+    <string>4312</string>
+    <key>AGENT_DECK_SHABBAT_GUARD</key>
+    <string>on</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/ABSOLUTE/PATH/TO/logs/collector-lite.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/ABSOLUTE/PATH/TO/logs/collector-lite.err.log</string>
+</dict>
+</plist>
