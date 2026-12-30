@@ -31,6 +31,7 @@ import {
   type InboxPreviewConditions,
 } from '../lib/needsMeInbox.ts';
 import {formatInteger} from '../lib/format.ts';
+import {getLaneDisplayLabel} from '../lib/queueCounts.ts';
 import {GlassCard, StatusCapsule} from '../components/GlassPrimitives.tsx';
 
 interface NeedsMeInboxScreenProps {
@@ -388,7 +389,7 @@ export function NeedsMeInboxScreen({
                       </span>
                       {item.lane && (
                         <span className="text-[11px] leading-4 px-2 py-0.5 rounded-md bg-indigo-500/12 border border-[var(--glass-rim-subtle)] text-indigo-900 dark:text-indigo-200">
-                          {item.lane === 'side' ? t.laneSide : t.laneMain}
+                          {getLaneDisplayLabel(item.lane, t)}
                         </span>
                       )}
                       {item.reason && (

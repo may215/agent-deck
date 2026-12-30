@@ -3,6 +3,7 @@ import type {
   AgentDeckSnapshot,
   InboxCategory,
   InboxSeverity,
+  LaneId,
   NeedsMeItem,
 } from '../types/snapshot.ts';
 import {buildReportsAudit} from './reportsAudit.ts';
@@ -102,6 +103,14 @@ export function getQuotaThresholdLevel(usedPct: number): 95 | 85 | 70 | null {
   return null;
 }
 
+// Localized lane word for main/side (matches existing inbox copy); custom lanes keep their raw name.
+export function getInboxLaneLabel(lane: LaneId | null | undefined, locale: Locale): string {
+  if (!lane) return '';
+  if (lane === 'main') return locale === 'he' ? 'ראשי' : 'main';
+  if (lane === 'side') return locale === 'he' ? 'צד' : 'side';
+  return lane;
+}
+
 const SEVERITY_RANK: Record<InboxSeverity, number> = {
   critical: 3,
   warning: 2,
@@ -132,8 +141,8 @@ export function collectInboxItems(
   // 2. STOP file condition (global or per-lane)
   const laneStopSummaries = (snapshot.lanes ?? []).filter((lane) => lane.stop);
   for (const lane of laneStopSummaries) {
-    const laneHe = lane.lane === 'side' ? 'צד' : 'ראשי';
-    const laneEn = lane.lane === 'side' ? 'side' : 'main';
+    const laneHe = getInboxLaneLabel(lane.lane, 'he');
+    const laneEn = getInboxLaneLabel(lane.lane, 'en');
     pushUnique({
       id: `inbox-stop-lane-${lane.lane}`,
       category: 'stop-file',
@@ -288,8 +297,10 @@ export function collectInboxItems(
       failure.kind === 'budget' ? 'נעצר תקציב' : failure.kind === 'error' ? 'שגיאה' : 'נכשל';
     const kindEn =
       failure.kind === 'budget' ? 'Budget stopped' : failure.kind === 'error' ? 'Error' : 'Failed';
-    const laneHe = failure.lane === 'side' ? 'מסלול צד' : failure.lane === 'main' ? 'מסלול ראשי' : '';
-    const laneEn = failure.lane ? `${failure.lane} lane` : '';
+    const failureLaneHe = getInboxLaneLabel(failure.lane, 'he');
+    const failureLaneEn = getInboxLaneLabel(failure.lane, 'en');
+    const laneHe = failureLaneHe ? `מסלול ${failureLaneHe}` : '';
+    const laneEn = failureLaneEn ? `${failureLaneEn} lane` : '';
     const sourceHe = failure.source === 'outbox' ? 'outbox' : 'דוח';
     const sourceEn = failure.source === 'outbox' ? 'outbox' : 'report';
     pushUnique({

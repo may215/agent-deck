@@ -26,9 +26,10 @@ import {
   getSourceToolLabel,
 } from '../lib/multiAdapterHosts.ts';
 import {
-  LANE_IDS,
   computeQueueColumnsView,
-  deriveLaneCounts,
+  deriveSnapshotLaneCounts,
+  getLaneDisplayLabel,
+  getLaneFilterOptions,
   isLaneStuck,
 } from '../lib/queueCounts.ts';
 import {
@@ -187,7 +188,7 @@ function QueueCardButton({
           </span>
           {card.lane && (
             <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] text-cyan-950 dark:text-cyan-100">
-              {card.lane === 'side' ? t.laneSide : t.laneMain}
+              {getLaneDisplayLabel(card.lane, t)}
             </span>
           )}
           {needsMe && (
@@ -341,7 +342,8 @@ export function QueueBoardScreen({
   );
 
   const hasActiveFilters = queueView.hasActiveFilters;
-  const laneCounts = useMemo(() => deriveLaneCounts(snapshot.cards), [snapshot.cards]);
+  const laneCounts = useMemo(() => deriveSnapshotLaneCounts(snapshot), [snapshot]);
+  const laneOptions = useMemo(() => getLaneFilterOptions(snapshot, t), [snapshot, t]);
   const failuresToday = useMemo(() => countTodayFailures(snapshot), [snapshot]);
   const allFailures = snapshot.failures ?? [];
   const failureView = useMemo(
@@ -466,7 +468,7 @@ export function QueueBoardScreen({
             <span className="text-xs leading-4 text-slate-600 dark:text-slate-300">
               {t.laneCountsLabel}:
             </span>
-            {LANE_IDS.map((lane) => {
+            {laneOptions.map(({value: lane, label}) => {
               const counts = laneCounts[lane];
               const stuck = isLaneStuck(snapshot, lane);
               return (
@@ -475,7 +477,7 @@ export function QueueBoardScreen({
                   className="inline-flex flex-wrap items-center gap-1.5 text-xs leading-4 text-slate-700 dark:text-slate-200"
                 >
                   <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] font-medium text-cyan-950 dark:text-cyan-100">
-                    {lane === 'side' ? t.laneSide : t.laneMain}
+                    {label}
                   </span>
                   <span className="font-mono tabular-nums">
                     {counts.doneToday}/{counts.totalToday}
@@ -540,8 +542,11 @@ export function QueueBoardScreen({
             className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
           >
             <option value="all">{t.filterAllLanes}</option>
-            <option value="main">{t.laneMain}</option>
-            <option value="side">{t.laneSide}</option>
+            {laneOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
           </select>
 
           <select
@@ -732,7 +737,7 @@ export function QueueBoardScreen({
                       </span>
                       {failure.lane && (
                         <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] leading-4 text-cyan-950 dark:text-cyan-100">
-                          {failure.lane === 'side' ? t.laneSide : t.laneMain}
+                          {getLaneDisplayLabel(failure.lane, t)}
                         </span>
                       )}
                     </div>

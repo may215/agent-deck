@@ -1,6 +1,14 @@
 export type CardStatus = 'running' | 'waiting' | 'parked' | 'done';
 
-export type LaneId = 'main' | 'side';
+// Any configured safe lane name; `main`/`side` remain the defaults.
+export type LaneId = string;
+
+export const DEFAULT_LANE_IDS: readonly LaneId[] = ['main', 'side'];
+export const SAFE_LANE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,30}$/;
+
+export function isSafeLaneId(value: unknown): value is LaneId {
+  return typeof value === 'string' && SAFE_LANE_ID_PATTERN.test(value);
+}
 
 export type FailureKind = 'failed' | 'budget' | 'error';
 

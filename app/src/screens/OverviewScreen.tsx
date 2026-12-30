@@ -23,9 +23,10 @@ import {
   summarizeByTool,
 } from '../lib/multiAdapterHosts.ts';
 import {
-  LANE_IDS,
-  deriveLaneCounts,
+  deriveLaneIds,
   deriveQueueCountsFromCards,
+  deriveSnapshotLaneCounts,
+  getLaneDisplayLabel,
   isLaneStuck,
 } from '../lib/queueCounts.ts';
 import {countTodayFailures} from '../lib/failures.ts';
@@ -65,7 +66,8 @@ export function OverviewScreen({
   const {health, cards, sessions, alerts, totals} = snapshot;
   const numLocale = locale === 'he' ? 'he-IL' : 'en-US';
   const queueCounts = deriveQueueCountsFromCards(cards);
-  const laneCounts = deriveLaneCounts(cards);
+  const laneCounts = deriveSnapshotLaneCounts(snapshot);
+  const laneIds = deriveLaneIds(snapshot);
   const failuresToday = countTodayFailures(snapshot);
   const isStale = health.stale;
   const streamActive = !isStale && !animationsPaused && !reducedMotion && !reducedQuality;
@@ -162,13 +164,13 @@ export function OverviewScreen({
 
             <div className="flex flex-wrap items-center gap-3 text-xs leading-4">
               <span className="text-slate-600 dark:text-slate-300">{t.laneCountsLabel}:</span>
-              {LANE_IDS.map((lane) => {
+              {laneIds.map((lane) => {
                 const counts = laneCounts[lane];
                 const stuck = isLaneStuck(snapshot, lane);
                 return (
                   <span key={lane} className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
                     <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] font-medium text-cyan-950 dark:text-cyan-100">
-                      {lane === 'side' ? t.laneSide : t.laneMain}
+                      {getLaneDisplayLabel(lane, t)}
                     </span>
                     <span className="font-mono tabular-nums font-bold">
                       {counts.doneToday}/{counts.totalToday}
@@ -223,7 +225,7 @@ export function OverviewScreen({
                     </span>
                     {runningCard.lane && (
                       <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-[11px] text-cyan-950 dark:text-cyan-100">
-                        {runningCard.lane === 'side' ? t.laneSide : t.laneMain}
+                        {getLaneDisplayLabel(runningCard.lane, t)}
                       </span>
                     )}
                     {runningCard.hostId && (

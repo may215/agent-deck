@@ -6,6 +6,8 @@ import type {
   LaneId,
   QueueCounts,
 } from '../types/snapshot.ts';
+import {DEFAULT_LANE_IDS, isSafeLaneId} from '../types/snapshot.ts';
+import type {TranslationDict} from '../i18n/translations.ts';
 
 export interface QueueColumnFilters {
   searchQuery?: string;
@@ -75,7 +77,7 @@ export function filterQueueCards(
   const laneFilter = filters.laneFilter ?? 'all';
 
   return cards.filter((card) => {
-    if (laneFilter !== 'all' && (card.lane ?? 'main') !== laneFilter) return false;
+    if (laneFilter !== 'all' && card.lane !== laneFilter) return false;
     if (projectFilter !== 'all' && card.project !== projectFilter) return false;
     if (agentFilter !== 'all' && card.agent !== agentFilter) return false;
     if (statusFilter !== 'all' && card.status !== statusFilter) return false;
@@ -149,15 +151,48 @@ export function computeQueueColumnsView(
   };
 }
 
-export const LANE_IDS: readonly LaneId[] = ['main', 'side'];
+export {DEFAULT_LANE_IDS};
+// Backwards-compatible default lane list (main/side); configured lanes are dynamic.
+export const LANE_IDS: readonly LaneId[] = DEFAULT_LANE_IDS;
 
-export function deriveLaneCounts(cards: readonly DeckCard[]): Record<LaneId, QueueCounts> {
-  const out: Record<LaneId, QueueCounts> = {
-    main: {waiting: 0, running: 0, parked: 0, doneToday: 0, totalToday: 0},
-    side: {waiting: 0, running: 0, parked: 0, doneToday: 0, totalToday: 0},
-  };
+function emptyLaneCounts(): QueueCounts {
+  return {waiting: 0, running: 0, parked: 0, doneToday: 0, totalToday: 0};
+}
+
+// Configured lane ids: safe, unique, order preserved; empty/absent falls back to main/side.
+export function resolveLaneIds(lanes?: readonly unknown[] | null): LaneId[] {
+  const out: LaneId[] = [];
+  const seen = new Set<string>();
+  for (const lane of lanes ?? []) {
+    if (!isSafeLaneId(lane) || seen.has(lane)) continue;
+    seen.add(lane);
+    out.push(lane);
+  }
+  return out.length > 0 ? out : [...DEFAULT_LANE_IDS];
+}
+
+// Lane ids shown for a snapshot: lane summaries first, then any safe lane on cards;
+// snapshots without any lane info fall back to main/side.
+export function deriveLaneIds(snapshot: Pick<AgentDeckSnapshot, 'lanes' | 'cards'>): LaneId[] {
+  const lanes: unknown[] = [];
+  for (const summary of snapshot.lanes ?? []) lanes.push(summary?.lane);
+  for (const card of snapshot.cards ?? []) {
+    if (card.lane !== null && card.lane !== undefined) lanes.push(card.lane);
+  }
+  return resolveLaneIds(lanes);
+}
+
+export function deriveLaneCounts(
+  cards: readonly DeckCard[],
+  lanes?: readonly unknown[] | null
+): Record<LaneId, QueueCounts> {
+  const laneIds = resolveLaneIds(lanes);
+  const out: Record<LaneId, QueueCounts> = {};
+  for (const lane of laneIds) out[lane] = emptyLaneCounts();
   for (const card of cards) {
-    const lane: LaneId = card.lane === 'side' ? 'side' : 'main';
+    // Cards without a safe/configured lane are excluded from every bucket (never coerced to main).
+    const lane = isSafeLaneId(card.lane) ? card.lane : null;
+    if (!lane || !out[lane]) continue;
     const counts = out[lane];
     counts.totalToday += 1;
     if (card.status === 'waiting') counts.waiting += 1;
@@ -166,6 +201,30 @@ export function deriveLaneCounts(cards: readonly DeckCard[]): Record<LaneId, Que
     else if (card.status === 'done') counts.doneToday += 1;
   }
   return out;
+}
+
+export function deriveSnapshotLaneCounts(snapshot: AgentDeckSnapshot): Record<LaneId, QueueCounts> {
+  return deriveLaneCounts(snapshot.cards, deriveLaneIds(snapshot));
+}
+
+// main/side use localized labels; any custom lane keeps its raw name.
+export function getLaneDisplayLabel(
+  lane: LaneId,
+  t: Pick<TranslationDict, 'laneMain' | 'laneSide'>
+): string {
+  if (lane === 'main') return t.laneMain;
+  if (lane === 'side') return t.laneSide;
+  return lane;
+}
+
+export function getLaneFilterOptions(
+  snapshot: Pick<AgentDeckSnapshot, 'lanes' | 'cards'>,
+  t: Pick<TranslationDict, 'laneMain' | 'laneSide'>
+): Array<{value: LaneId; label: string}> {
+  return deriveLaneIds(snapshot).map((lane) => ({
+    value: lane,
+    label: getLaneDisplayLabel(lane, t),
+  }));
 }
 
 export function isLaneStuck(
@@ -186,7 +245,7 @@ export function isLaneStuck(
   }
   return snapshot.cards.some(
     (card) =>
-      (card.lane ?? 'main') === lane &&
+      card.lane === lane &&
       card.status === 'running' &&
       card.elapsedMinutes !== null &&
       card.elapsedMinutes !== undefined &&

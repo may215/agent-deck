@@ -9,6 +9,7 @@ import type {
   LaneSummary,
   ModelSwitchEvent,
 } from '../types/snapshot.ts';
+import {DEFAULT_LANE_IDS, isSafeLaneId} from '../types/snapshot.ts';
 import {getModelSwitchState} from './modelBreakdown.ts';
 
 // Maps the local collector contract (queue/totals/alerts/lanes/failures) onto
@@ -31,6 +32,7 @@ export interface CollectorSnapshot {
   alerts: Array<Record<string, unknown>>;
   sessions?: Array<Record<string, unknown>>;
   failures?: Array<Record<string, unknown>>;
+  lanes?: Record<string, Record<string, unknown>> | null;
   totals: {tokensToday: number; costTodayUsd: number; completedToday: number};
 }
 
@@ -39,10 +41,10 @@ export function isCollectorSnapshot(value: unknown): value is CollectorSnapshot 
   return Boolean(v && typeof v === 'object' && v.queue && Array.isArray(v.queue.cards) && v.totals);
 }
 
-const LANE_IDS: readonly LaneId[] = ['main', 'side'];
-
-function normalizeLane(value: unknown): LaneId | null {
-  return value === 'main' || value === 'side' ? value : null;
+// Any configured safe lane name is preserved; unknown/unsafe values become null
+// (never coerced to `main`).
+export function normalizeLane(value: unknown): LaneId | null {
+  return isSafeLaneId(value) ? value : null;
 }
 
 function normalizeFailureKind(value: unknown): FailureKind | null {
@@ -68,7 +70,7 @@ function normalizeFailureKind(value: unknown): FailureKind | null {
 function countLaneCards(cards: readonly DeckCard[], lane: LaneId): LaneSummary['counts'] {
   const counts = {waiting: 0, running: 0, parked: 0, doneToday: 0, totalToday: 0};
   for (const card of cards) {
-    if ((card.lane ?? 'main') !== lane) continue;
+    if (card.lane !== lane) continue;
     counts.totalToday += 1;
     if (card.status === 'waiting') counts.waiting += 1;
     else if (card.status === 'running') counts.running += 1;
@@ -157,12 +159,45 @@ function mapFailure(raw: Record<string, unknown>): CardFailure | null {
   };
 }
 
+function safeLaneKeys(
+  lanes: Record<string, Record<string, unknown>> | null | undefined
+): LaneId[] {
+  if (!lanes || typeof lanes !== 'object') return [];
+  return Object.keys(lanes).filter(isSafeLaneId);
+}
+
+function rawLaneMeta(
+  lane: LaneId,
+  snapshotLanes: Record<string, Record<string, unknown>> | null | undefined,
+  hostLanes: Record<string, Record<string, unknown>> | null | undefined
+): Record<string, unknown> | null {
+  for (const source of [snapshotLanes, hostLanes]) {
+    if (!source || typeof source !== 'object') continue;
+    const entry = source[lane];
+    if (entry && typeof entry === 'object') return entry;
+  }
+  return null;
+}
+
 function mapLaneSummaries(
+  snapshotLanes: Record<string, Record<string, unknown>> | null | undefined,
   hostLanes: Record<string, Record<string, unknown>> | null | undefined,
   cards: readonly DeckCard[]
 ): LaneSummary[] {
-  return LANE_IDS.map((lane) => {
-    const raw = hostLanes && typeof hostLanes[lane] === 'object' ? hostLanes[lane] : null;
+  const laneIds: LaneId[] = [];
+  const seen = new Set<string>();
+  const addLane = (value: unknown) => {
+    if (!isSafeLaneId(value) || seen.has(value)) return;
+    seen.add(value);
+    laneIds.push(value);
+  };
+  for (const lane of safeLaneKeys(snapshotLanes)) addLane(lane);
+  for (const lane of safeLaneKeys(hostLanes)) addLane(lane);
+  for (const card of cards) addLane(card.lane);
+  if (laneIds.length === 0) for (const lane of DEFAULT_LANE_IDS) addLane(lane);
+
+  return laneIds.map((lane) => {
+    const raw = rawLaneMeta(lane, snapshotLanes, hostLanes);
     if (raw && raw.counts && typeof raw.counts === 'object') {
       const c = raw.counts as Record<string, unknown>;
       const stopObj = raw.stop && typeof raw.stop === 'object' ? (raw.stop as Record<string, unknown>) : null;
@@ -246,7 +281,7 @@ export function applyCollectorSnapshot(base: AgentDeckSnapshot, collector: Colle
         .map(mapFailure)
         .filter((f): f is CardFailure => Boolean(f))
     : [];
-  const lanes = mapLaneSummaries(collector.host.lanes, cards);
+  const lanes = mapLaneSummaries(collector.lanes ?? null, collector.host.lanes, cards);
   return {
     ...base,
     health: {
