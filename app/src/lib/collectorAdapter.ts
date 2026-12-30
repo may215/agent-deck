@@ -2,6 +2,7 @@ import type {
   AgentDeckSnapshot,
   AgentSession,
   CardFailure,
+  CardVerification,
   DeckAlert,
   DeckCard,
   FailureAuditSummary,
@@ -52,7 +53,7 @@ export function normalizeLane(value: unknown): LaneId | null {
 }
 
 const FAILURE_CLASSIFICATIONS: readonly FailureClassification[] = ['budget', 'transient', 'error', 'decision'];
-const FAILURE_TRIAGE_STATES: readonly FailureTriageState[] = ['retrying', 'requeued', 'split', 'parked'];
+const FAILURE_TRIAGE_STATES: readonly FailureTriageState[] = ['retrying', 'requeued', 'split', 'parked', 'archived'];
 
 function normalizeFailureClassification(value: unknown): FailureClassification | null {
   if (typeof value !== 'string') return null;
@@ -159,6 +160,43 @@ function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+// Done-card verification is mapped only from an explicit source (raw.verified
+// boolean or raw.verification object). Absent/default verification stays null
+// so a normal done card is never fabricated as "unverified".
+function mapVerification(
+  raw: Record<string, unknown>,
+  status: DeckCard['status']
+): CardVerification | null {
+  if (status !== 'done') return null;
+  const nested =
+    raw.verification && typeof raw.verification === 'object' && !Array.isArray(raw.verification)
+      ? (raw.verification as Record<string, unknown>)
+      : null;
+  let resolved: CardVerification['status'] | null = null;
+  if (nested?.status === 'verified' || nested?.status === 'unverified') {
+    resolved = nested.status;
+  } else if (raw.verified === true) {
+    resolved = 'verified';
+  } else if (raw.verified === false) {
+    resolved = 'unverified';
+  } else {
+    return null;
+  }
+  const claimed =
+    stringOrNull(nested?.claimed) ?? (raw.verified === false ? 'done' : null);
+  return {
+    status: resolved,
+    claimed,
+    evidence: stringOrNull(nested?.evidence) ?? stringOrNull(raw.evidence),
+    testsPassed: numberOrNull(nested?.testsPassed),
+    testsTotal: numberOrNull(nested?.testsTotal),
+  };
+}
+
 function mapCard(raw: Record<string, unknown>): DeckCard {
   const tokens = Number(raw.tokens) || 0;
   const status = (['waiting', 'running', 'parked', 'done'].includes(String(raw.status))
@@ -189,9 +227,7 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
     decisionPrompt: (raw.decisionPrompt as string) ?? null,
     sessionId: (raw.sessionId as string) ?? null,
     reportText: (raw.report as string) ?? null,
-    verification: status === 'done'
-      ? {status: raw.verified === true ? 'verified' : 'unverified', claimed: 'done', evidence: (raw.evidence as string) ?? null, testsPassed: null, testsTotal: null}
-      : null,
+    verification: mapVerification(raw, status),
     audit: null,
     lane: normalizeLane(raw.lane),
     modelSwitches: mapModelSwitches(raw.modelSwitches),
@@ -245,6 +281,9 @@ function mapFailure(raw: Record<string, unknown>): CardFailure | null {
     : [];
   const evidence = mapFailureEvidence(raw.evidence);
   const auditEvents = mapFailureAuditEvents(raw.auditEvents);
+  const resolvedByCardId = stringOrNull(raw.resolvedByCardId);
+  const sourceVersion = stringOrNull(raw.sourceVersion);
+  const legacy = raw.legacy === true;
   const hasTriage =
     classification !== null ||
     resolution !== null ||
@@ -254,7 +293,10 @@ function mapFailure(raw: Record<string, unknown>): CardFailure | null {
     sourceCardId !== null ||
     children.length > 0 ||
     evidence !== null ||
-    auditEvents !== null;
+    auditEvents !== null ||
+    resolvedByCardId !== null ||
+    sourceVersion !== null ||
+    legacy;
   if (hasTriage) {
     failure.classification = classification;
     failure.resolution = resolution;
@@ -265,6 +307,9 @@ function mapFailure(raw: Record<string, unknown>): CardFailure | null {
     failure.children = children;
     failure.evidence = evidence;
     failure.auditEvents = auditEvents;
+    if (resolvedByCardId !== null) failure.resolvedByCardId = resolvedByCardId;
+    if (sourceVersion !== null) failure.sourceVersion = sourceVersion;
+    if (legacy) failure.legacy = true;
   }
   return failure;
 }

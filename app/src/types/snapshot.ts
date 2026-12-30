@@ -14,7 +14,7 @@ export type FailureKind = 'failed' | 'budget' | 'error' | 'decision' | 'transien
 
 export type FailureClassification = 'budget' | 'transient' | 'error' | 'decision';
 
-export type FailureTriageState = 'retrying' | 'requeued' | 'split' | 'parked';
+export type FailureTriageState = 'retrying' | 'requeued' | 'split' | 'parked' | 'archived';
 
 export interface FailureTriageEvidence {
   classification: FailureClassification | null;
@@ -55,6 +55,9 @@ export interface CardFailure {
   children?: string[];
   evidence?: FailureTriageEvidence | null;
   auditEvents?: FailureAuditSummary | null;
+  resolvedByCardId?: string | null;
+  sourceVersion?: string | null;
+  legacy?: boolean;
 }
 
 export interface LaneSummary {

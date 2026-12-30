@@ -38,6 +38,7 @@ export const FAILURE_TRIAGE_STATES: readonly FailureTriageState[] = [
   'requeued',
   'split',
   'parked',
+  'archived',
 ];
 
 export function normalizeFailureTriageState(value: unknown): FailureTriageState | null {
@@ -55,6 +56,10 @@ export function getFailureTriageState(failure: CardFailure): FailureTriageState 
 // A failure is parked in needs-me only when triage explicitly parked it.
 export function isFailureParked(failure: CardFailure): boolean {
   return getFailureTriageState(failure) === 'parked';
+}
+
+export function isFailureArchived(failure: CardFailure): boolean {
+  return getFailureTriageState(failure) === 'archived';
 }
 
 // Retrying/requeued/split failures are handled automatically and are not
@@ -91,6 +96,7 @@ export function filterFailures(
       failure.classification,
       failure.resolution,
       failure.sourceCardId,
+      failure.resolvedByCardId,
       failure.attempt != null ? String(failure.attempt) : null,
       failure.maxAttempts != null ? String(failure.maxAttempts) : null,
       ...(failure.children ?? []),
@@ -126,10 +132,33 @@ export function failureAgeMinutes(occurredAt: string | null, capturedAt: string)
   return Math.floor(diff / 60_000);
 }
 
-export function isCardNeedsMe(card: DeckCard, failure?: CardFailure | null): boolean {
-  if (failure) return true;
+// A failure is "current" when it belongs to the snapshot's captured day.
+// Older report failures are history, not something that needs Meir now.
+// Missing capturedAt/occurredAt is treated as current only when no day can be
+// compared (callers that have a snapshot should always pass capturedAt).
+export function isCurrentFailure(
+  failure: CardFailure,
+  capturedAt?: string | null
+): boolean {
+  if (!capturedAt || !failure.occurredAt) return true;
+  const day = capturedAt.slice(0, 10);
+  if (!day) return true;
+  return failure.occurredAt.slice(0, 10) === day;
+}
+
+export function isCardNeedsMe(
+  card: DeckCard,
+  failure?: CardFailure | null,
+  capturedAt?: string | null
+): boolean {
+  // Real permission prompt on the card.
   if (card.permissionPending) return true;
+  // Parked card waiting for an owner decision.
   if (card.status === 'parked') return true;
+  // Only a current failure counts; old report history does not.
+  if (failure && isCurrentFailure(failure, capturedAt)) return true;
+  // Explicit verification mismatch only. Done cards with no verification
+  // source (default state) are not flagged.
   if (card.status === 'done' && card.verification?.status === 'unverified') return true;
   return false;
 }

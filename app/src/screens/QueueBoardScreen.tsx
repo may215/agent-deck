@@ -68,11 +68,13 @@ const FAILURE_TRIAGE_LABEL_KEYS: Record<
   | 'failureTriageRequeued'
   | 'failureTriageSplit'
   | 'failureTriageParked'
+  | 'failureTriageArchived'
 > = {
   retrying: 'failureTriageRetrying',
   requeued: 'failureTriageRequeued',
   split: 'failureTriageSplit',
   parked: 'failureTriageParked',
+  archived: 'failureTriageArchived',
 };
 
 const FAILURE_TRIAGE_TONE_CLASSES: Record<FailureTriageState, string> = {
@@ -82,6 +84,7 @@ const FAILURE_TRIAGE_TONE_CLASSES: Record<FailureTriageState, string> = {
     'bg-cyan-500/15 border-cyan-500/40 text-cyan-950 dark:text-cyan-100',
   split: 'bg-cyan-500/15 border-cyan-500/40 text-cyan-950 dark:text-cyan-100',
   parked: 'bg-amber-500/15 border-amber-500/40 text-amber-950 dark:text-amber-100',
+  archived: 'bg-slate-500/15 border-slate-500/40 text-slate-900 dark:text-slate-100',
 };
 
 export interface FailureTriageBadgeProps {
@@ -114,6 +117,10 @@ export function FailureTriageBadge({failure, t}: FailureTriageBadgeProps) {
     }
   } else if (state === 'requeued' || state === 'split') {
     detailParts.push(`${t.failureTriageChildren}: ${failure.children?.length ?? 0}`);
+  } else if (state === 'archived') {
+    if (failure.resolvedByCardId) {
+      detailParts.push(`${t.failureTriageResolvedBy}: ${failure.resolvedByCardId}`);
+    }
   } else if (state === 'parked') {
     const cls = failure.classification ?? failure.evidence?.classification ?? null;
     const clsKey = getFailureClassificationTranslationKey(cls);
@@ -204,7 +211,7 @@ function QueueCardButton({
   const isDone = card.status === 'done';
   const isUnverified = isDone && card.verification?.status === 'unverified';
   const isVerified = isDone && card.verification?.status === 'verified';
-  const needsMe = isCardNeedsMe(card, failure);
+  const needsMe = isCardNeedsMe(card, failure, snapshot.health.capturedAt);
   const stuck = isCardStuck(card);
   const failureKindLabel = failure ? t[getFailureKindTranslationKey(failure.kind)] : null;
 

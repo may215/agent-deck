@@ -529,3 +529,109 @@ test('decision kind on report without legacy classifyFailure match; audit-only d
     });
   });
 });
+
+test('legacy archived failures are deleted from failures; open legacy retry/split/parked stay with state; resolving link kept', async () => {
+  await withDir('legacy-archived', async (dir) => {
+    await writeQueue(dir);
+    await writeReport(dir, 'main-old-archived.json', {
+      id: 'old-archived', title: 'Resolved old failure', lane: 'main',
+      state: 'timeout', updated_at: '2026-12-28T10:00:00.000Z',
+    });
+    await writeReport(dir, 'main-old-retry.json', {
+      id: 'old-retry', title: 'Relevant old timeout', lane: 'main',
+      state: 'timeout', updated_at: '2026-12-28T10:10:00.000Z',
+    });
+    await writeReport(dir, 'main-old-split.json', {
+      id: 'old-split', title: 'Relevant old budget', lane: 'main',
+      state: 'token-budget-exceeded', updated_at: '2026-12-28T10:20:00.000Z',
+    });
+    await writeReport(dir, 'main-old-parked.json', {
+      id: 'old-parked', title: 'Old decision', lane: 'main',
+      state: 'token-budget-exceeded', updated_at: '2026-12-28T10:30:00.000Z',
+    });
+    await writeAudit(dir, [
+      {
+        at: '2026-12-30T18:00:00.000Z', event: 'archived', lane: 'main',
+        card_id: 'old-archived', source_card_id: 'old-archived',
+        classification: 'transient', attempt: 1, status: 'archived',
+        reason: 'resolved-by-later-card', resolved_by_card_id: 'resolver-card-1',
+        resolved_by_card_ids: ['resolver-card-1', 'resolver-card-2'],
+        source_version: 'previous', legacy: true,
+      },
+      {
+        at: '2026-12-30T18:00:00.000Z', event: 'retried', lane: 'main',
+        card_id: 'old-retry', source_card_id: 'old-retry',
+        classification: 'transient', attempt: 2, status: 'retrying',
+        reason: 'legacy-timeout-retry', retry_card_id: 'old-retry-retry',
+        source_version: 'previous', legacy: true,
+        evidence: {
+          classification: 'transient', attempts: 1, max_attempts: 2,
+          errors: ['timeout'], last_error: 'timeout', last_state: 'timeout',
+          source_card_id: 'old-retry', next_attempt_at: '2026-12-30T18:01:00.000Z',
+        },
+      },
+      {
+        at: '2026-12-30T18:00:00.000Z', event: 'split', lane: 'main',
+        card_id: 'old-split', source_card_id: 'old-split',
+        classification: 'budget', attempt: 1, status: 'requeued-split',
+        reason: 'legacy-budget-split', children: ['old-split-s1', 'old-split-s2'],
+        source_version: 'previous', legacy: true,
+      },
+      {
+        at: '2026-12-30T18:00:00.000Z', event: 'parked', lane: 'main',
+        card_id: 'old-parked', source_card_id: 'old-parked',
+        classification: 'decision', attempt: 1, status: 'parked',
+        reason: 'needs-decision', source_version: 'previous', legacy: true,
+      },
+    ]);
+    await writeNeedsMe(dir, {
+      items: [{
+        id: 'old-parked', card_id: 'old-parked', lane: 'main',
+        title: 'Old decision', classification: 'decision', status: 'parked',
+        reason: 'needs-decision', source_card_id: 'old-parked',
+        parked_at: '2026-12-30T18:00:00.000Z', updated_at: '2026-12-30T18:00:00.000Z',
+      }],
+    });
+
+    const snap = await collectSnapshot({ queueDir: dir, now });
+    const ids = snap.failures.map((f) => f.id);
+    assert.ok(!ids.includes('old-archived'), 'legacy archived deleted from failures');
+    assert.ok(!ids.includes('old-split-s1') && !ids.includes('old-split-s2'), 'children list does not create extra failure rows');
+    assert.deepEqual(ids.sort(), ['old-parked', 'old-retry', 'old-split']);
+
+    const byId = Object.fromEntries(snap.failures.map((f) => [f.id, f]));
+    assert.equal(byId['old-retry'].resolution, 'retrying');
+    assert.equal(byId['old-retry'].legacy, true);
+    assert.equal(byId['old-retry'].sourceVersion, 'previous');
+    assert.equal(byId['old-retry'].attempt, 2);
+    assert.equal(byId['old-retry'].nextAttemptAt, '2026-12-30T18:01:00.000Z');
+    assert.equal(byId['old-split'].resolution, 'split');
+    assert.deepEqual(byId['old-split'].children, ['old-split-s1', 'old-split-s2']);
+    assert.equal(byId['old-parked'].resolution, 'parked');
+    assert.equal(byId['old-parked'].kind, 'decision');
+  });
+});
+
+test('current-version archived failure stays visible with resolving card link', async () => {
+  await withDir('current-archived', async (dir) => {
+    await writeQueue(dir);
+    await writeReport(dir, 'main-cur-archived.json', {
+      id: 'cur-archived', title: 'Current archived', lane: 'main',
+      state: 'timeout', updated_at: '2026-12-30T10:00:00.000Z',
+    });
+    await writeAudit(dir, [{
+      at: '2026-12-30T11:00:00.000Z', event: 'archived', lane: 'main',
+      card_id: 'cur-archived', source_card_id: 'cur-archived',
+      classification: 'transient', attempt: 1, status: 'archived',
+      reason: 'resolved-by-later-card', resolved_by_card_id: 'resolver-current',
+      source_version: 'current',
+    }]);
+    const snap = await collectSnapshot({ queueDir: dir, now });
+    assert.equal(snap.failures.length, 1);
+    const f = snap.failures[0];
+    assert.equal(f.resolution, 'archived');
+    assert.equal(f.resolvedByCardId, 'resolver-current');
+    assert.equal(f.legacy, undefined);
+    assert.equal(f.sourceVersion, 'current');
+  });
+});

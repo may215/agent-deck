@@ -54,6 +54,8 @@ export interface TranslationDict {
   failureTriageRequeued: string;
   failureTriageSplit: string;
   failureTriageParked: string;
+  failureTriageArchived: string;
+  failureTriageResolvedBy: string;
   failureTriageAttempt: string;
   failureTriageAttempts: string;
   failureTriageNextAttempt: string;
@@ -741,6 +743,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     failureTriageRequeued: 'הוחזר לתור',
     failureTriageSplit: 'פוצל',
     failureTriageParked: 'חונה — צריך אותי',
+    failureTriageArchived: 'מאורכב',
+    failureTriageResolvedBy: 'נפתר בכרטיס',
     failureTriageAttempt: 'ניסיון',
     failureTriageAttempts: 'ניסיונות',
     failureTriageNextAttempt: 'ניסיון הבא',
@@ -1425,6 +1429,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     failureTriageRequeued: 'Requeued',
     failureTriageSplit: 'Split',
     failureTriageParked: 'Parked — needs me',
+    failureTriageArchived: 'Archived',
+    failureTriageResolvedBy: 'Resolved by card',
     failureTriageAttempt: 'Attempt',
     failureTriageAttempts: 'Attempts',
     failureTriageNextAttempt: 'Next attempt',

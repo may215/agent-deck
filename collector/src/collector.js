@@ -247,7 +247,7 @@ const TRIAGE_AUDIT_FILE = 'failure-audit.jsonl';
 const TRIAGE_NEEDS_ME_FILE = 'needs-me.json';
 const TRIAGE_MAX_BYTES = 2 * 1024 * 1024;
 const TRIAGE_CLASSES = new Set(['budget', 'transient', 'error', 'decision']);
-const TRIAGE_STATUSES = new Set(['retrying', 'requeued', 'requeued-split', 'parked', 'stopped']);
+const TRIAGE_STATUSES = new Set(['retrying', 'requeued', 'requeued-split', 'parked', 'stopped', 'archived']);
 const TRIAGE_ID_RE = /^[a-z0-9][a-z0-9-]{0,80}$/;
 const TRIAGE_DONE_RE = /^(done|succeeded|completed|ok)$/;
 
@@ -298,6 +298,7 @@ function resolutionFromStatus(status) {
   if (status === 'requeued-split') return 'split';
   if (status === 'requeued') return 'requeued';
   if (status === 'parked') return 'parked';
+  if (status === 'archived') return 'archived';
   return null;
 }
 
@@ -306,6 +307,7 @@ function resolutionFromEvent(event) {
   if (event === 'split') return 'split';
   if (event === 'split-child') return 'requeued';
   if (event === 'parked') return 'parked';
+  if (event === 'archived') return 'archived';
   return null;
 }
 
@@ -378,6 +380,7 @@ function extractTriageBlock(raw) {
     auditRef: t?.audit_ref != null
       ? shortTriageText(String(t.audit_ref), 200)
       : (t?.auditRef != null ? shortTriageText(String(t.auditRef), 200) : null),
+    resolvedByCardId: triageId(t?.resolved_by_card_id ?? t?.resolvedByCardId),
   };
 }
 
@@ -555,6 +558,10 @@ async function readTriageAudit(queueDir, laneNames) {
     if (!event) continue;
     const status = triageStatus(parsed.status);
     const evidence = normalizeTriageEvidence(parsed.evidence);
+    const sourceVersion = parsed.source_version === 'previous' || parsed.source_version === 'current'
+      ? parsed.source_version
+      : null;
+    const legacy = parsed.legacy === true || sourceVersion === 'previous';
     const entry = {
       at: isoOrNull(parsed.at),
       event,
@@ -571,12 +578,24 @@ async function readTriageAudit(queueDir, laneNames) {
           ? shortTriageText(String(parsed.audit_ref), 200)
           : (evidence?.auditRef ?? null)),
       resolution: resolutionFromStatus(status) ?? resolutionFromEvent(event),
+      resolvedByCardId: triageId(parsed.resolved_by_card_id ?? parsed.resolvedByCardId),
+      sourceVersion,
+      legacy,
+      children: Array.isArray(parsed.children)
+        ? parsed.children.map(triageId).filter(Boolean).slice(0, 20)
+        : [],
     };
     if (!perCard.has(cardId)) perCard.set(cardId, []);
     perCard.get(cardId).push(entry);
     if (event === 'split-child' && entry.sourceCardId && entry.sourceCardId !== cardId) {
       if (!childrenBySource.has(entry.sourceCardId)) childrenBySource.set(entry.sourceCardId, new Set());
       childrenBySource.get(entry.sourceCardId).add(cardId);
+    }
+    for (const childId of entry.children) {
+      if (childId && childId !== cardId) {
+        if (!childrenBySource.has(cardId)) childrenBySource.set(cardId, new Set());
+        childrenBySource.get(cardId).add(childId);
+      }
     }
   }
   for (const [cardId, events] of perCard) {
@@ -620,6 +639,9 @@ async function readTriageAudit(queueDir, laneNames) {
       title: null,
       occurredAt: last.at ?? null,
       auditRef: pick('auditRef'),
+      resolvedByCardId: pick('resolvedByCardId'),
+      sourceVersion: pick('sourceVersion'),
+      legacy: events.some((e) => e.legacy === true),
       sourceKind: 'audit',
       reportFile: TRIAGE_AUDIT_FILE,
       project: null,
@@ -734,7 +756,8 @@ function triageFromBlock(block, entry) {
 const TRIAGE_PATCH_FIELDS = [
   'classification', 'resolution', 'attempt', 'maxAttempts', 'nextAttemptAt',
   'sourceCardId', 'evidence', 'reason', 'lane', 'title', 'occurredAt',
-  'auditRef', 'sourceKind', 'reportFile', 'project',
+  'auditRef', 'sourceKind', 'reportFile', 'project', 'resolvedByCardId',
+  'sourceVersion',
 ];
 
 function mergeTriageEntry(existing, patch) {
@@ -756,6 +779,7 @@ function mergeTriageEntry(existing, patch) {
     const merged = new Set([...out.children, ...patch.children]);
     out.children = Array.from(merged).slice(0, 20);
   }
+  if (patch.legacy === true) out.legacy = true;
   if (patch.auditCount !== undefined && patch.auditCount !== null) {
     out.auditCount = existing.auditCount ?? patch.auditCount;
   }
@@ -808,6 +832,11 @@ function applyTriageToEntry(entry, tri) {
     lastEvent: tri.lastEvent ?? null,
     lastAt: tri.lastAt ?? null,
   };
+  // Legacy-triage lineage fields are additive: only present when known, so
+  // existing triage entries keep their exact field set.
+  if (tri.resolvedByCardId) out.resolvedByCardId = tri.resolvedByCardId;
+  if (tri.sourceVersion) out.sourceVersion = tri.sourceVersion;
+  if (tri.legacy === true) out.legacy = true;
   return out;
 }
 
@@ -937,9 +966,15 @@ async function collectFailures(queueDir, reportFiles, laneDefs, laneNames) {
     if (!tri.classification && !tri.resolution) continue;
     addFinal(buildTriageOnlyEntry(id, tri));
   }
-  return Array.from(finalByKey.values()).sort((a, b) =>
-    String(b.occurredAt ?? '').localeCompare(String(a.occurredAt ?? ''))
-  );
+  // Meir's 30.12 decision: previous-version archived failures are deleted from
+  // the failures column (audit keeps the resolved_by link). Current-version
+  // archived entries stay visible with the archived state; open retrying/split
+  // /parked failures remain.
+  return Array.from(finalByKey.values())
+    .filter((entry) => !(entry.resolution === 'archived' && entry.legacy === true))
+    .sort((a, b) =>
+      String(b.occurredAt ?? '').localeCompare(String(a.occurredAt ?? ''))
+    );
 }
 
 async function readJson(path) {

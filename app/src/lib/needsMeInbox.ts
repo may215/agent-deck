@@ -12,6 +12,7 @@ import {buildReportsAudit} from './reportsAudit.ts';
 import {
   failureAgeMinutes,
   getFailureTriageState,
+  isCurrentFailure,
   isFailureAutoHandled,
   isFailureParked,
   shortFailureText,
@@ -288,7 +289,9 @@ export function collectInboxItems(
   // 5. Claimed-done mismatch / unverified cards from Reports audit
   const audit = buildReportsAudit(snapshot);
   for (const rec of audit.records) {
-    if (rec.isMismatch || rec.auditState === 'unverified') {
+    // Default/unknown verification is not a mismatch; only explicit
+    // contradicting or claimed-without-evidence outcomes need attention.
+    if (rec.isMismatch) {
       pushUnique({
         id: `inbox-mismatch-${rec.card.id}`,
         category: 'mismatch',
@@ -321,11 +324,16 @@ export function collectInboxItems(
   }
 
   // 5b. Failure reports / outbox failures (failed, budget-stopped, error)
+  // Only current failures (same day as snapshot); old report history is not needs-me.
   // Retrying / requeued / split failures are handled automatically and stay out
   // of the inbox; parked failures join with classification + evidence.
   for (const failure of snapshot.failures ?? []) {
-    if (isFailureAutoHandled(failure)) continue;
     const parked = isFailureParked(failure);
+    // Explicitly parked failures are open owner decisions regardless of their
+    // original report date; archived failures never enter the inbox.
+    if (getFailureTriageState(failure) === 'archived') continue;
+    if (!parked && !isCurrentFailure(failure, snapshot.health.capturedAt)) continue;
+    if (isFailureAutoHandled(failure)) continue;
     const labels = failureKindLabels(failure);
     const failureLaneHe = getInboxLaneLabel(failure.lane, 'he');
     const failureLaneEn = getInboxLaneLabel(failure.lane, 'en');

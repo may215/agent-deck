@@ -248,6 +248,31 @@ function sanitizeAuditEntry(entry, filters = {}) {
   };
   if (src.ref) out.ref = short(src.ref, 200);
   if (src.evidence && typeof src.evidence === 'object') out.evidence = sanitizeEvidence(src.evidence, filters);
+  // Legacy-triage lineage fields (Card 14): resolving card link, split children
+  // list and source version marker. Only emitted when supplied, so existing
+  // runtime audit lines keep their exact shape.
+  if (typeof src.resolved_by_card_id === 'string' && AUDIT_ID_RE.test(src.resolved_by_card_id)) {
+    out.resolved_by_card_id = src.resolved_by_card_id;
+  }
+  if (Array.isArray(src.resolved_by_card_ids)) {
+    const ids = src.resolved_by_card_ids
+      .filter((id) => typeof id === 'string' && AUDIT_ID_RE.test(id))
+      .slice(0, 10);
+    if (ids.length > 0) out.resolved_by_card_ids = ids;
+  }
+  if (Array.isArray(src.children)) {
+    const ids = src.children
+      .filter((id) => typeof id === 'string' && AUDIT_ID_RE.test(id))
+      .slice(0, 20);
+    if (ids.length > 0) out.children = ids;
+  }
+  if (src.source_version === 'previous' || src.source_version === 'current') {
+    out.source_version = src.source_version;
+  }
+  if (src.legacy === true) out.legacy = true;
+  if (typeof src.retry_card_id === 'string' && AUDIT_ID_RE.test(src.retry_card_id)) {
+    out.retry_card_id = src.retry_card_id;
+  }
   return out;
 }
 
