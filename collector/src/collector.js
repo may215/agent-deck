@@ -1015,6 +1015,8 @@ export function applyOutboxStatuses(cards, outbox, currentOutbox = null) {
     currentOutbox && typeof currentOutbox === 'object'
       ? String(currentOutbox.id ?? currentOutbox.card_id ?? '')
       : '';
+  const currentOutboxRunning =
+    currentOutbox && typeof currentOutbox === 'object' && currentOutbox.state === 'running';
   const isDone = (card, index) =>
     Boolean(card.status) || doneIds.has(String(card.id ?? '')) || index < positionalDone;
   const hasRunningId =
@@ -1026,8 +1028,15 @@ export function applyOutboxStatuses(cards, outbox, currentOutbox = null) {
     if (doneIds.has(String(card.id ?? '')) || index < positionalDone) {
       return { ...card, status: 'done' };
     }
+    const cardId = String(card.id ?? '');
+    // The current outbox is the authoritative running card even after the
+    // batch summary (queue-outbox.json) was marked done. Without this check a
+    // live run whose summary already completed is misreported as waiting.
+    if (currentOutboxRunning && hasRunningId && cardId === runningId && !runningAssigned) {
+      runningAssigned = true;
+      return { ...card, status: 'running' };
+    }
     if (outbox?.state === 'running') {
-      const cardId = String(card.id ?? '');
       if (hasRunningId) {
         if (cardId === runningId && !runningAssigned) {
           runningAssigned = true;
@@ -1172,10 +1181,24 @@ export function deriveAlerts({ cards, counts, stopPresent, stop = null, silentMi
   return alerts;
 }
 
+function cardTokensAll(card) {
+  if (typeof card?.tokens === 'number') return Number.isFinite(card.tokens) ? card.tokens : 0;
+  if (card?.tokens && typeof card.tokens === 'object') {
+    return (
+      (Number(card.tokens.input) || 0) +
+      (Number(card.tokens.output) || 0) +
+      (Number(card.tokens.reasoning) || 0) +
+      (Number(card.tokens.cacheRead) || 0) +
+      (Number(card.tokens.cacheWrite) || 0)
+    );
+  }
+  return 0;
+}
+
 export function deriveTotals(cards) {
   const totals = { tokensToday: 0, costTodayUsd: 0, completedToday: 0 };
   for (const card of cards) {
-    totals.tokensToday += Number(card.tokens) || 0;
+    totals.tokensToday += cardTokensAll(card);
     totals.costTodayUsd += Number(card.costUsd) || 0;
     if (card.status === 'done') totals.completedToday += 1;
   }
@@ -1308,11 +1331,574 @@ async function detectStop(queueDir, lane) {
   return { present: false, source: null };
 }
 
+// --- Real report ingestion (read-only) -------------------------------------
+// Reads reports/*.json from the queue directory, deduplicates re-exported
+// copies of the same report, extracts only verifiable evidence from the
+// report text, and enriches queue cards, history, daily metrics and heatmap.
+// No values are invented: absent data stays null/empty.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REPORT_TEXT_MAX = 5000;
+const HISTORY_SESSION_LIMIT = 80;
+const HEATMAP_SLOT_LABELS = ['00–04', '04–08', '08–12', '12–16', '16–20', '20–24'];
+const REPORT_PASS_RE = /\bPASS\b|\bpassed\b|exit\s*0|עבר(?:ה|ו)? בהצלחה|הכל ירוק|ירוק(?:ה|ים)?|0\s*כשל|0\s*failed|0\s*errors|(?:בדיקות|טסטים|tests?)[^\n]{0,80}\d+\s*\/\s*\d+/i;
+const REPORT_PROGRESS_RE = /מריץ (?:כעת|כרגע)|ממתין לתוצא(?:ה|ות)/;
+
+function finiteOrNull(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function shortReportText(value, max) {
+  const out = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!out) return '';
+  return out.length > max ? `${out.slice(0, max - 1)}…` : out;
+}
+
+function normalizeReportTokens(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { input: raw, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const cache = raw.cache && typeof raw.cache === 'object' ? raw.cache : {};
+  const input = finiteOrNull(raw.input);
+  const output = finiteOrNull(raw.output);
+  const reasoning = finiteOrNull(raw.reasoning);
+  const cacheRead = finiteOrNull(cache.read ?? raw.cacheRead);
+  const cacheWrite = finiteOrNull(cache.write ?? raw.cacheWrite);
+  if (input === null && output === null && reasoning === null && cacheRead === null && cacheWrite === null) {
+    return null;
+  }
+  return {
+    input: input ?? 0,
+    output: output ?? 0,
+    reasoning: reasoning ?? 0,
+    cacheRead: cacheRead ?? 0,
+    cacheWrite: cacheWrite ?? 0,
+  };
+}
+
+function tokensAll(tokens) {
+  if (!tokens || typeof tokens !== 'object') return 0;
+  return (
+    (Number(tokens.input) || 0) +
+    (Number(tokens.output) || 0) +
+    (Number(tokens.reasoning) || 0) +
+    (Number(tokens.cacheRead) || 0) +
+    (Number(tokens.cacheWrite) || 0)
+  );
+}
+
+function tokensActive(tokens) {
+  if (!tokens || typeof tokens !== 'object') return 0;
+  return (Number(tokens.input) || 0) + (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0);
+}
+
+function reportDurationMinutes(report) {
+  if (!report?.startedAt || !report?.finishedAt) return null;
+  const start = Date.parse(report.startedAt);
+  const end = Date.parse(report.finishedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  return Math.round(((end - start) / 60000) * 10) / 10;
+}
+
+function hasVerificationContradiction(verification) {
+  return Boolean(
+    verification &&
+      verification.testsPassed !== null &&
+      verification.testsPassed !== undefined &&
+      verification.testsTotal !== null &&
+      verification.testsTotal !== undefined &&
+      verification.testsPassed < verification.testsTotal
+  );
+}
+
+function extractReportVerification(raw, reportText) {
+  const state = typeof raw?.state === 'string' ? raw.state.trim().toLowerCase() : '';
+  const outcome = typeof raw?.outcome === 'string' ? raw.outcome.trim().toLowerCase() : '';
+  const doneClaim = state === 'done' || outcome === 'succeeded' || outcome === 'completed';
+  if (!doneClaim) {
+    return { status: 'unverified', claimed: null, evidence: null, testsPassed: null, testsTotal: null };
+  }
+  const text = String(reportText ?? '');
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  let evidenceLine = null;
+  for (const line of lines) {
+    if (REPORT_PASS_RE.test(line)) {
+      evidenceLine = line;
+      break;
+    }
+  }
+  const progressing = REPORT_PROGRESS_RE.test(text);
+  let testsPassed = null;
+  let testsTotal = null;
+  if (evidenceLine) {
+    const ratio = evidenceLine.match(/(\d[\d,]*)\s*\/\s*(\d[\d,]*)/);
+    if (ratio) {
+      testsPassed = Number(ratio[1].replace(/,/g, ''));
+      testsTotal = Number(ratio[2].replace(/,/g, ''));
+    } else {
+      const count = evidenceLine.match(/(\d[\d,]*)\s*(?:PASS|passed)\b/i);
+      if (count) {
+        const n = Number(count[1].replace(/,/g, ''));
+        testsPassed = n;
+        testsTotal = n;
+      }
+    }
+  }
+  const contradiction = testsPassed !== null && testsTotal !== null && testsPassed < testsTotal;
+  let verified = Boolean(evidenceLine) && !progressing && !contradiction;
+  if (raw?.verified === false) verified = false;
+  if (raw?.verified === true && evidenceLine && !progressing) verified = true;
+  return {
+    status: verified ? 'verified' : 'unverified',
+    claimed: 'done',
+    evidence: evidenceLine ? redact(shortReportText(evidenceLine, 240)) : null,
+    testsPassed,
+    testsTotal,
+  };
+}
+
+function parseReportSummary(raw, fileName, laneNames) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim()
+    ? raw.id.trim()
+    : fileName.replace(/\.json$/, '');
+  const rawText = Array.isArray(raw.last_texts)
+    ? raw.last_texts.filter((part) => typeof part === 'string').join('\n\n')
+    : typeof raw.summary === 'string'
+      ? raw.summary
+      : '';
+  const verification = extractReportVerification(raw, rawText);
+  const tokens = normalizeReportTokens(raw.tokens);
+  const startedAt = toIso(raw.started_at ?? raw.startedAt);
+  const finishedAt = toIso(raw.finished_at ?? raw.finishedAt ?? raw.updated_at ?? raw.updatedAt);
+  const git = raw.git && typeof raw.git === 'object' ? raw.git : null;
+  return {
+    id,
+    title: redact(String(raw.title ?? id)),
+    fileName,
+    state: typeof raw.state === 'string' ? raw.state : null,
+    outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
+    lane: laneOrNull(raw.lane, laneNames) ?? laneFromFileName(fileName, laneNames),
+    project: projectFromDirectory(raw.directory, null),
+    sessionId: typeof raw.session_id === 'string'
+      ? raw.session_id
+      : typeof raw.sessionId === 'string'
+        ? raw.sessionId
+        : null,
+    startedAt,
+    finishedAt,
+    tokens,
+    tokensAll: tokensAll(tokens),
+    tokensActive: tokensActive(tokens),
+    costUsd: finiteOrNull(raw.costUsd ?? raw.cost),
+    verification,
+    reportText: rawText ? redact(shortReportText(rawText, REPORT_TEXT_MAX)) : '',
+    git: git
+      ? {
+          branch: typeof git.branch === 'string' ? git.branch : null,
+          changedFiles: Array.isArray(git.changed_files)
+            ? git.changed_files.filter((part) => typeof part === 'string').slice(0, 30)
+            : [],
+          diffStat: typeof git.diff_stat === 'string' ? redact(shortReportText(git.diff_stat, 200)) : null,
+        }
+      : null,
+  };
+}
+
+async function readReportSummaries(queueDir, reportFiles, laneNames) {
+  const byId = new Map();
+  const score = (report) => (report.lane ? 2 : 0) + (report.reportText ? 1 : 0);
+  for (const name of reportFiles) {
+    if (!name.endsWith('.json')) continue;
+    const raw = await readJson(join(queueDir, 'reports', name));
+    const parsed = parseReportSummary(raw, name, laneNames);
+    if (!parsed) continue;
+    const existing = byId.get(parsed.id);
+    if (!existing || score(parsed) > score(existing)) {
+      byId.set(parsed.id, parsed);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    String(b.finishedAt ?? '').localeCompare(String(a.finishedAt ?? ''))
+  );
+}
+
+function enrichCardsWithReports(cards, reports, sessions, now) {
+  const reportById = new Map(reports.map((report) => [report.id, report]));
+  const sessionById = new Map(sessions.map((session) => [String(session.id ?? ''), session]));
+  const nowMs = now instanceof Date ? now.getTime() : Date.now();
+  return cards.map((card) => {
+    const report = reportById.get(String(card.id ?? ''));
+    if (!report) {
+      // A live running card without a finished report may still have a real
+      // busy OpenCode session. Match only by exact title (and project when both
+      // carry one) so model/tokens/agent are never guessed for another card.
+      if (card.status !== 'running') return card;
+      const matches = sessions.filter(
+        (session) =>
+          session &&
+          session.status === 'busy' &&
+          typeof session.title === 'string' &&
+          session.title === card.title &&
+          (!card.project || !session.project || session.project === card.project)
+      );
+      matches.sort((a, b) => String(b.startedAt ?? '').localeCompare(String(a.startedAt ?? '')));
+      const liveSession = matches[0];
+      if (!liveSession || !liveSession.id) return card;
+      const next = { ...card };
+      if (!next.agent && liveSession.agent) next.agent = liveSession.agent;
+      if (!next.model && liveSession.model) next.model = liveSession.model;
+      if (liveSession.tokens && (liveSession.tokensTotal ?? 0) > 0) next.tokens = liveSession.tokens;
+      if (next.costUsd === null || next.costUsd === undefined) {
+        if (typeof liveSession.costUsd === 'number') next.costUsd = liveSession.costUsd;
+      }
+      if (!next.startedAt && liveSession.startedAt) next.startedAt = liveSession.startedAt;
+      if (liveSession.lastActivity) next.lastActivityAt = liveSession.lastActivity;
+      if (next.elapsedMinutes === null || next.elapsedMinutes === undefined) {
+        const start = Date.parse(next.startedAt ?? '');
+        if (Number.isFinite(start) && nowMs >= start) {
+          next.elapsedMinutes = Math.round(((nowMs - start) / 60000) * 10) / 10;
+        }
+      }
+      next.sessionId = liveSession.id;
+      return next;
+    }
+    if (card.status !== 'done' && card.status !== 'running') return card;
+    const session = report.sessionId ? sessionById.get(String(report.sessionId)) : null;
+    const next = { ...card };
+    if (report.tokens) next.tokens = report.tokens;
+    const resolvedCost = report.costUsd ?? finiteOrNull(session?.costUsd);
+    if (resolvedCost !== null) next.costUsd = resolvedCost;
+    if (!next.startedAt && report.startedAt) next.startedAt = report.startedAt;
+    if (report.finishedAt) next.lastActivityAt = report.finishedAt;
+    const elapsed = reportDurationMinutes(report);
+    if ((next.elapsedMinutes === null || next.elapsedMinutes === undefined) && elapsed !== null) {
+      next.elapsedMinutes = elapsed;
+    }
+    if (report.reportText) next.report = report.reportText;
+    next.verification = report.verification;
+    if (report.sessionId) next.sessionId = report.sessionId;
+    next.reportFile = report.fileName;
+    next.reportState = report.state;
+    next.reportOutcome = report.outcome;
+    next.reportFinishedAt = report.finishedAt;
+    if (!next.agent && session?.agent) next.agent = session.agent;
+    return next;
+  });
+}
+
+function reportIsDone(report) {
+  const state = String(report.state ?? '').toLowerCase();
+  const outcome = String(report.outcome ?? '').toLowerCase();
+  return state === 'done' || outcome === 'succeeded' || outcome === 'completed';
+}
+
+function reportVerificationBucket(report) {
+  if (!reportIsDone(report)) return 'none';
+  const verification = report.verification;
+  if (!verification) return 'unverified';
+  if (hasVerificationContradiction(verification)) return 'mismatch';
+  if (verification.status === 'verified' && verification.evidence) return 'verified';
+  if (verification.claimed && !verification.evidence) return 'mismatch';
+  return 'unverified';
+}
+
+function buildDailySeries(reports, now) {
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const days = Array.from({ length: 7 }, (_, index) =>
+    new Date(todayUtc - (6 - index) * DAY_MS).toISOString().slice(0, 10)
+  );
+  const byDay = new Map(
+    days.map((date) => [
+      date,
+      {
+        date,
+        tokens: 0,
+        costUsd: 0,
+        done: 0,
+        verified: 0,
+        unverified: 0,
+        mismatch: 0,
+        needsDecision: 0,
+        cycleSum: 0,
+        cycleCount: 0,
+      },
+    ])
+  );
+  for (const report of reports) {
+    const date = String(report.finishedAt ?? '').slice(0, 10);
+    const entry = byDay.get(date);
+    if (!entry) continue;
+    entry.tokens += report.tokensAll ?? 0;
+    if (typeof report.costUsd === 'number' && Number.isFinite(report.costUsd)) {
+      entry.costUsd += report.costUsd;
+    }
+    if (reportIsDone(report)) {
+      entry.done += 1;
+      const bucket = reportVerificationBucket(report);
+      if (bucket === 'verified') entry.verified += 1;
+      else if (bucket === 'mismatch') entry.mismatch += 1;
+      else entry.unverified += 1;
+      const duration = reportDurationMinutes(report);
+      if (duration !== null) {
+        entry.cycleSum += duration;
+        entry.cycleCount += 1;
+      }
+    }
+  }
+  const daily = days.map((date) => {
+    const entry = byDay.get(date);
+    return {
+      date: entry.date,
+      tokens: entry.tokens,
+      costUsd: Math.round(entry.costUsd * 100) / 100,
+      done: entry.done,
+      verified: entry.verified,
+      unverified: entry.unverified,
+      mismatch: entry.mismatch,
+      needsDecision: entry.needsDecision,
+      avgCycleMinutes: entry.cycleCount > 0
+        ? Math.round((entry.cycleSum / entry.cycleCount) * 10) / 10
+        : null,
+    };
+  });
+  const tokens = daily.reduce((sum, day) => sum + day.tokens, 0);
+  const costUsd = Math.round(daily.reduce((sum, day) => sum + day.costUsd, 0) * 100) / 100;
+  return { daily, sevenDays: { tokens, costUsd, daily } };
+}
+
+function buildPreviousPeriod(reports, now) {
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const startCurrent = new Date(todayUtc - 6 * DAY_MS).toISOString().slice(0, 10);
+  const startPrev = new Date(todayUtc - 13 * DAY_MS).toISOString().slice(0, 10);
+  const endPrev = new Date(todayUtc - 7 * DAY_MS).toISOString().slice(0, 10);
+  const prev = reports.filter((report) => {
+    const day = String(report.finishedAt ?? '').slice(0, 10);
+    return day >= startPrev && day <= endPrev;
+  });
+  if (prev.length === 0) return undefined;
+  const durations = prev
+    .map(reportDurationMinutes)
+    .filter((value) => typeof value === 'number' && Number.isFinite(value));
+  const donePrev = prev.filter(reportIsDone);
+  const verifiedPrev = donePrev.filter((report) => reportVerificationBucket(report) === 'verified');
+  return {
+    prev7dTokens: prev.reduce((sum, report) => sum + (report.tokensAll ?? 0), 0),
+    prev7dCostUsd: Math.round(prev.reduce((sum, report) => sum + (Number(report.costUsd) || 0), 0) * 100) / 100,
+    prev7dDone: donePrev.length,
+    prevAvgCycleMin: durations.length > 0
+      ? Math.round((durations.reduce((a, b) => a + b, 0) / durations.length) * 10) / 10
+      : 0,
+    prevAvgWaitMin: 0,
+    prevVerificationRatePct: donePrev.length > 0
+      ? Math.round((verifiedPrev.length / donePrev.length) * 100)
+      : 0,
+    startCurrent,
+  };
+}
+
+function buildActivityHeatmap(reports, now) {
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const dates = Array.from({ length: 7 }, (_, index) =>
+    new Date(todayUtc - (6 - index) * DAY_MS).toISOString().slice(0, 10)
+  );
+  const cells = [];
+  const byKey = new Map();
+  dates.forEach((date, dayIndex) => {
+    HEATMAP_SLOT_LABELS.forEach((slotLabel, slotIndex) => {
+      const cell = {
+        dayIndex,
+        dayDate: date,
+        slotIndex,
+        slotLabel,
+        actionsCount: 0,
+        tokensCount: 0,
+      };
+      cells.push(cell);
+      byKey.set(`${date}|${slotIndex}`, cell);
+    });
+  });
+  for (const report of reports) {
+    const finished = String(report.finishedAt ?? '');
+    const date = finished.slice(0, 10);
+    const hour = new Date(finished).getUTCHours();
+    if (!Number.isFinite(hour) || hour < 0 || hour > 23) continue;
+    const cell = byKey.get(`${date}|${Math.floor(hour / 4)}`);
+    if (!cell) continue;
+    cell.actionsCount += 1;
+    cell.tokensCount += report.tokensAll ?? 0;
+  }
+  return cells;
+}
+
+function buildSankeyFlows(cards) {
+  const map = new Map();
+  for (const card of cards) {
+    const agent = typeof card.agent === 'string' && card.agent.trim() ? card.agent.trim() : 'unknown';
+    const tool = 'opencode';
+    let outcome = 'active';
+    if (card.status === 'done') {
+      if (card.verification?.status === 'verified') outcome = 'verified';
+      else if (card.verification) outcome = 'mismatch';
+    } else if (card.status === 'parked') {
+      outcome = 'error';
+    }
+    const key = `${agent}|${tool}|${outcome}`;
+    const entry = map.get(key) ?? { agent, tool, outcome, count: 0, tokens: 0 };
+    entry.count += 1;
+    entry.tokens += cardTokensAll(card);
+    map.set(key, entry);
+  }
+  return Array.from(map.values()).sort((a, b) => b.count - a.count || b.tokens - a.tokens);
+}
+
+function buildSnapshotHistory(cards, now) {
+  const doneWithReports = cards
+    .filter((card) => card.status === 'done' && card.reportFinishedAt)
+    .sort((a, b) => String(a.reportFinishedAt).localeCompare(String(b.reportFinishedAt)));
+  let doneToday = 0;
+  let tokensToday = 0;
+  let costUsdToday = 0;
+  let mismatchCount = 0;
+  const entries = doneWithReports.map((card) => {
+    doneToday += 1;
+    tokensToday += cardTokensAll(card);
+    costUsdToday += Number(card.costUsd) || 0;
+    if (reportVerificationBucket({ state: 'done', verification: card.verification }) === 'mismatch') {
+      mismatchCount += 1;
+    }
+    return {
+      id: `report-${card.id}-${card.reportFinishedAt}`,
+      capturedAt: card.reportFinishedAt,
+      doneToday,
+      totalToday: cards.length,
+      tokensToday,
+      costUsdToday: Math.round(costUsdToday * 100) / 100,
+      mismatchCount,
+      activeCards: cards.filter((item) => item.status === 'running').length,
+    };
+  });
+  const doneCards = cards.filter((card) => card.status === 'done');
+  const current = {
+    id: `current-${now.toISOString()}`,
+    capturedAt: now.toISOString(),
+    doneToday: doneCards.length,
+    totalToday: cards.length,
+    tokensToday: cards.reduce((sum, card) => sum + cardTokensAll(card), 0),
+    costUsdToday: Math.round(cards.reduce((sum, card) => sum + (Number(card.costUsd) || 0), 0) * 100) / 100,
+    mismatchCount: doneCards.filter((card) =>
+      reportVerificationBucket({ state: 'done', verification: card.verification }) === 'mismatch'
+    ).length,
+    activeCards: cards.filter((card) => card.status === 'running').length,
+  };
+  const last = entries[entries.length - 1];
+  if (last && last.capturedAt === current.capturedAt) entries[entries.length - 1] = current;
+  else entries.push(current);
+  return entries;
+}
+
+function buildHistoricalSessions(reports, cards, sessions, now) {
+  const cardById = new Map(cards.map((card) => [String(card.id ?? ''), card]));
+  const sessionById = new Map(sessions.map((session) => [String(session.id ?? ''), session]));
+  return reports.slice(0, HISTORY_SESSION_LIMIT).map((report) => {
+    const card = cardById.get(report.id);
+    const session = report.sessionId ? sessionById.get(report.sessionId) : null;
+    const state = String(report.state ?? '').toLowerCase();
+    const bucket = reportVerificationBucket(report);
+    const outcome = !reportIsDone(report)
+      ? 'error'
+      : bucket === 'verified'
+        ? 'verified'
+        : bucket === 'mismatch'
+          ? 'mismatch'
+          : 'unverified';
+    const duration = reportDurationMinutes(report) ?? 0;
+    const tokensTotal = report.tokensActive ?? 0;
+    const startedAt = report.startedAt ?? report.finishedAt ?? now.toISOString();
+    const replayEvents = [];
+    if (report.startedAt) {
+      replayEvents.push({
+        offsetMin: 0,
+        time: report.startedAt.slice(11, 16),
+        kind: 'start',
+        labelEn: 'Session started',
+        labelHe: 'הסשן החל',
+        tool: null,
+        contextPct: null,
+        tokensCumulative: 0,
+      });
+    }
+    if (report.finishedAt) {
+      const endKind = outcome === 'error' ? 'error' : outcome === 'verified' ? 'verify' : 'finish';
+      replayEvents.push({
+        offsetMin: duration,
+        time: report.finishedAt.slice(11, 16),
+        kind: endKind,
+        labelEn:
+          outcome === 'verified'
+            ? 'Report verified with test evidence'
+            : outcome === 'mismatch'
+              ? 'Report finished with contradicting test evidence'
+              : outcome === 'error'
+                ? `Report ended with state ${report.state ?? 'error'}`
+                : 'Report finished without test evidence',
+        labelHe:
+          outcome === 'verified'
+            ? 'הדוח אומת עם ראיות בדיקה'
+            : outcome === 'mismatch'
+              ? 'הדוח הסתיים עם ראיות בדיקה סותרות'
+              : outcome === 'error'
+                ? `הדוח הסתיים במצב ${report.state ?? 'error'}`
+                : 'הדוח הסתיים ללא ראיות בדיקה',
+        tool: null,
+        contextPct: null,
+        tokensCumulative: tokensTotal,
+      });
+    }
+    return {
+      id: report.id,
+      title: report.title,
+      project: report.project ?? card?.project ?? session?.project ?? null,
+      agent: card?.agent ?? session?.agent ?? null,
+      model: card?.model ?? session?.model ?? null,
+      startedAt,
+      durationMinutes: duration,
+      waitMinutes: null,
+      cycleMinutes: duration,
+      contextPeakPct: null,
+      compactions: null,
+      tokensTotal,
+      costUsd: report.costUsd ?? finiteOrNull(session?.costUsd),
+      outcome,
+      toolCallsCount: null,
+      replayEvents,
+      modelSwitches: null,
+    };
+  });
+}
+
+function buildRealAnalytics({ cards, reports, sessions, now }) {
+  const daily = buildDailySeries(reports, now);
+  return {
+    sevenDays: daily.sevenDays,
+    previousPeriod: buildPreviousPeriod(reports, now),
+    activityHeatmap: buildActivityHeatmap(reports, now),
+    sankeyFlows: buildSankeyFlows(cards),
+    snapshotHistory: buildSnapshotHistory(cards, now),
+    historicalSessions: buildHistoricalSessions(reports, cards, sessions, now),
+  };
+}
+
 export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date(), lanes = undefined, remoteHosts = undefined, remoteTimeoutMs = undefined } = {}) {
   const laneDefs = normalizeLanes(lanes);
   const laneNames = laneDefs.map((lane) => lane.name);
   const laneResults = await Promise.all(laneDefs.map((lane) => readLane(queueDir, lane, laneNames)));
-  const cards = laneResults.flatMap((result) => result.cards);
+  const queueCards = laneResults.flatMap((result) => result.cards);
   const stopGlobal = await exists(join(queueDir, 'STOP'));
   const stopLanes = {};
   for (const lane of laneDefs) stopLanes[lane.name] = await detectStop(queueDir, lane);
@@ -1346,9 +1932,19 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     };
   });
   const failures = await collectFailures(queueDir, reportFiles, laneDefs, laneNames);
-  const counts = deriveCounts(cards);
   const active = status?.active?.data && typeof status.active.data === 'object' ? status.active.data : null;
   const sessions = extractSessions(status).map((session) => normalizeSession(session, active)).filter(Boolean);
+  const sessionById = new Map(sessions.map((session) => [String(session.id ?? ''), session]));
+  const rawReports = await readReportSummaries(queueDir, reportFiles, laneNames);
+  const reports = rawReports.map((report) => {
+    const session = report.sessionId ? sessionById.get(String(report.sessionId)) : null;
+    const cost = report.costUsd ?? finiteOrNull(session?.costUsd);
+    return { ...report, costUsd: cost };
+  });
+  const cards = enrichCardsWithReports(queueCards, reports, sessions, now);
+  const counts = deriveCounts(cards);
+  const analytics = buildRealAnalytics({ cards, reports, sessions, now });
+  const totals = { ...deriveTotals(cards), sevenDays: analytics.sevenDays };
   const snapshot = {
     contractVersion: CONTRACT_VERSION,
     collectorVersion: COLLECTOR_VERSION,
@@ -1362,6 +1958,7 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
       opencodeVersion: status?.info?.version ?? null,
       status: status ?? null,
       reportCount: reportFiles.length,
+      reportUniqueCount: reports.length,
       reports: reportCounts,
       outbox: summarizeOutbox(globalOutbox),
       currentOutbox: summarizeOutbox(globalCurrentOutbox),
@@ -1371,7 +1968,12 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     failures,
     sessions,
     alerts: deriveAlerts({ cards, counts, stopPresent, stop, silentMinutes, now: now.getTime() }),
-    totals: deriveTotals(cards),
+    totals,
+    historicalSessions: analytics.historicalSessions,
+    snapshotHistory: analytics.snapshotHistory,
+    previousPeriod: analytics.previousPeriod,
+    activityHeatmap: analytics.activityHeatmap,
+    sankeyFlows: analytics.sankeyFlows,
   };
 
   // Opt-in remote host pull: no valid `remoteHosts` config => zero network
@@ -1418,7 +2020,7 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     queue: { ...snapshot.queue, counts: mergedCounts, cards: mergedCards },
     sessions: mergedSessions,
     alerts: deriveAlerts({ cards: mergedCards, counts: mergedCounts, stopPresent, stop, silentMinutes, now: now.getTime() }),
-    totals: deriveTotals(mergedCards),
+    totals: { ...deriveTotals(mergedCards), sevenDays: analytics.sevenDays },
     hosts,
     remoteSkipped,
   };

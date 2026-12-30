@@ -13,34 +13,11 @@ const STORAGE_KEY = 'agent_deck_error_logs_v1';
 const MAX_LOGS = 50;
 const listeners = new Set<() => void>();
 
-function createInitialDemoLogs(): ErrorLogEntry[] {
-  return [
-    {
-      id: 'demo_err_1',
-      version: APP_VERSION,
-      timestamp: '2026-12-29T21:56:12.000Z',
-      source: 'audit-verification',
-      message: 'card-096 reported 24 specs claimed while log recorded 22/24 passing',
-    },
-    {
-      id: 'demo_err_2',
-      version: '0.6.0',
-      timestamp: '2026-12-29T20:14:04.000Z',
-      source: 'collector-demo',
-      message: 'Sample latency warning: local snapshot poll exceeded 1800ms (demo entry)',
-    },
-  ];
-}
-
 function readLogs(): ErrorLogEntry[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (raw === null) {
-      const seeded = createInitialDemoLogs();
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
-    }
+    if (raw === null) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -53,7 +30,7 @@ function writeLogs(entries: ErrorLogEntry[]): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_LOGS)));
   } catch {
-    // Ignore storage quota issues in demo environment
+    // Ignore storage quota issues in restricted browser contexts
   }
   listeners.forEach((cb) => cb());
 }

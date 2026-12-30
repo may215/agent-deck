@@ -133,15 +133,20 @@ export function buildMetricsAnalytics(
   const activeOrDoneDenom = Math.max(1, snapshot.cards.length);
   const stuckRatePct = Math.round((stuckCards.length / activeOrDoneDenom) * 100);
 
-  // Historical cycle & wait metrics blended with completed today cards
+  // Historical cycle & wait metrics from real report/session timing.
+  // Missing wait data stays null (never filled with demo defaults).
   const hist = snapshot.historicalSessions ?? [];
   const cycleSamples =
     hist.length > 0
-      ? hist.map((h) => h.cycleMinutes)
+      ? hist
+          .map((h) => h.cycleMinutes)
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
       : snapshot.cards
           .map((c) => c.elapsedMinutes)
           .filter((v): v is number => typeof v === 'number');
-  const waitSamples = hist.length > 0 ? hist.map((h) => h.waitMinutes) : [4, 5, 6];
+  const waitSamples = hist
+    .map((h) => h.waitMinutes)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
 
   const avgCycleMinutes = averageOf(cycleSamples);
   const medianCycleMinutes = medianOf(cycleSamples);
@@ -153,7 +158,10 @@ export function buildMetricsAnalytics(
   const daysCount = Math.max(1, daily.length);
   const throughputCardsPerDay = Number((sevenDayDone / daysCount).toFixed(1));
 
-  // Build stacked series: today's bar uses exact verified/unverified/mismatch counts; prior days apply snapshot verification profile
+  // Build stacked series: today's bar uses exact verified/unverified/mismatch
+  // counts. Prior days use real per-day buckets when the collector supplies
+  // them; only legacy/mock snapshots without buckets fall back to the old
+  // snapshot-profile estimate.
   const verRatio = doneToday > 0 ? verifiedCount / doneToday : 0.7;
   const misRatio = doneToday > 0 ? mismatchCount / doneToday : 0.15;
 
@@ -168,6 +176,21 @@ export function buildMetricsAnalytics(
         verifiedEst: verifiedCount,
         mismatchEst: mismatchCount,
         unverifiedEst: unverifiedCount,
+      };
+    }
+    if (
+      typeof d.verified === 'number' &&
+      typeof d.unverified === 'number' &&
+      typeof d.mismatch === 'number'
+    ) {
+      return {
+        date: d.date,
+        tokens: d.tokens,
+        costUsd: d.costUsd,
+        done: d.done,
+        verifiedEst: d.verified,
+        mismatchEst: d.mismatch,
+        unverifiedEst: d.unverified,
       };
     }
     const verifiedEst = Math.round(d.done * verRatio);
@@ -190,7 +213,9 @@ export function buildMetricsAnalytics(
   // Context & compactions
   const contextPeaks =
     hist.length > 0
-      ? hist.map((h) => h.contextPeakPct)
+      ? hist
+          .map((h) => h.contextPeakPct)
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
       : snapshot.sessions
           .map((s) => s.contextPercent)
           .filter((v): v is number => typeof v === 'number');
@@ -200,7 +225,7 @@ export function buildMetricsAnalytics(
       : 0;
   const totalCompactions =
     hist.length > 0
-      ? hist.reduce((acc, h) => acc + h.compactions, 0)
+      ? hist.reduce((acc, h) => acc + (h.compactions ?? 0), 0)
       : snapshot.contextComposition?.compactionsCount ?? 0;
 
   // Agent mix reconciled from cards via aggregateCardsByField; model mix uses
@@ -313,8 +338,10 @@ export function buildMetricsCsv(
     rows.push(`${edge.agent},${edge.tool},${edge.outcome},${edge.count},${edge.tokens}`);
   }
 
+  const exportMode =
+    snapshot.collectorDiagnostics?.sourceMode === 'mock' ? 'demo-readonly' : 'live-readonly';
   rows.push('');
-  rows.push(`captured_at,${snapshot.health.capturedAt},demo-readonly`);
+  rows.push(`captured_at,${snapshot.health.capturedAt},${exportMode}`);
 
   return `\uFEFF${rows.join('\n')}`;
 }
@@ -326,7 +353,8 @@ export function buildMetricsJson(
   return JSON.stringify(
     {
       exportedAt: snapshot.health.capturedAt,
-      mode: 'demo-readonly',
+      mode:
+        snapshot.collectorDiagnostics?.sourceMode === 'mock' ? 'demo-readonly' : 'live-readonly',
       reconciledTotals: {
         todayTokens: summary.todayTokens,
         todayCostUsd: summary.todayCostUsd,

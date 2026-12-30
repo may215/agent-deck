@@ -371,7 +371,7 @@ export function HistoryOpsScreen({
                         {ses.title}
                       </div>
                       <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
-                        {ses.id} · {ses.project} · {ses.agent}
+                        {ses.id} · {ses.project ?? '—'} · {ses.agent ?? '—'}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
                         <ModelTag model={ses.model} t={t} />
@@ -519,7 +519,10 @@ export function HistoryOpsScreen({
                       {replayState.currentEvent.time})
                     </span>
                     <span className="text-center">
-                      {t.contextPercent}: {replayState.currentEvent.contextPct}%
+                      {t.contextPercent}:{' '}
+                      {replayState.currentEvent.contextPct !== null
+                        ? `${replayState.currentEvent.contextPct}%`
+                        : '—'}
                     </span>
                     <span className="text-end">
                       {formatInteger(replayState.currentEvent.tokensCumulative, numLocale)}{' '}
@@ -560,7 +563,7 @@ export function HistoryOpsScreen({
                         </span>
                       </div>
                       <span className="font-mono tabular-nums shrink-0 text-[11px]">
-                        {ev.contextPct}%
+                        {ev.contextPct !== null ? `${ev.contextPct}%` : '—'}
                       </span>
                     </li>
                   );
@@ -613,7 +616,8 @@ export function HistoryOpsScreen({
                 },
                 {
                   label: t.historyWaitCol,
-                  render: (s: HistoricalSessionRecord) => `${s.waitMinutes} ${t.minutesUnit}`,
+                  render: (s: HistoricalSessionRecord) =>
+                    s.waitMinutes !== null ? `${s.waitMinutes} ${t.minutesUnit}` : '—',
                 },
                 {
                   label: t.totalTokens,
@@ -625,15 +629,18 @@ export function HistoryOpsScreen({
                 },
                 {
                   label: t.metricContextPeak,
-                  render: (s: HistoricalSessionRecord) => `${s.contextPeakPct}%`,
+                  render: (s: HistoricalSessionRecord) =>
+                    s.contextPeakPct !== null ? `${s.contextPeakPct}%` : '—',
                 },
                 {
                   label: t.historyCompactionsCol,
-                  render: (s: HistoricalSessionRecord) => String(s.compactions),
+                  render: (s: HistoricalSessionRecord) =>
+                    s.compactions !== null ? String(s.compactions) : '—',
                 },
                 {
                   label: t.historyToolCallsCol,
-                  render: (s: HistoricalSessionRecord) => String(s.toolCallsCount),
+                  render: (s: HistoricalSessionRecord) =>
+                    s.toolCallsCount !== null ? String(s.toolCallsCount) : '—',
                 },
                 {
                   label: t.historyOutcomeCol,
@@ -652,11 +659,11 @@ export function HistoryOpsScreen({
                     if (deltas) {
                       if (row.label === t.totalTokens) {
                         deltaHint = `${deltas.tokensDelta >= 0 ? '+' : ''}${formatInteger(deltas.tokensDelta, numLocale)}`;
-                      } else if (row.label === t.totalCost) {
+                      } else if (row.label === t.totalCost && deltas.costUsdDelta !== null) {
                         deltaHint = `${deltas.costUsdDelta >= 0 ? '+' : ''}$${deltas.costUsdDelta.toFixed(2)}`;
                       } else if (row.label === t.historyDurationCol) {
                         deltaHint = `${deltas.durationMinutesDelta >= 0 ? '+' : ''}${deltas.durationMinutesDelta}m`;
-                      } else if (row.label === t.metricContextPeak) {
+                      } else if (row.label === t.metricContextPeak && deltas.contextPeakPctDelta !== null) {
                         deltaHint = `${deltas.contextPeakPctDelta >= 0 ? '+' : ''}${deltas.contextPeakPctDelta}%`;
                       }
                     }
@@ -807,6 +814,11 @@ export function HistoryOpsScreen({
           </div>
 
           <div className="flex flex-col gap-2.5">
+            {configChecks.length === 0 && (
+              <p className="rounded-xl border border-dashed border-[var(--glass-rim-subtle)] p-4 text-xs text-slate-600 dark:text-slate-300">
+                {t.configHealthEmpty}
+              </p>
+            )}
             {configChecks.map((check) => {
               const label = configLabelMap[check.id];
               const statusLabel =

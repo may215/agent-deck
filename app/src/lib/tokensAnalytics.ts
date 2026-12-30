@@ -392,7 +392,8 @@ export function buildTokensJson(
 ): string {
   const payload = {
     exportedAt: snapshot.health.capturedAt,
-    mode: 'demo-readonly',
+    mode:
+      snapshot.collectorDiagnostics?.sourceMode === 'mock' ? 'demo-readonly' : 'live-readonly',
     todayTotals: snapshot.totals.today,
     sevenDayTotals: snapshot.totals.sevenDays,
     cards: cardRows.map((row) => ({

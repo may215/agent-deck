@@ -20,7 +20,7 @@ export interface ReportAuditRecord {
 
 function parseHhMmToMinutes(value: string | null | undefined): number | null {
   if (!value) return null;
-  const match = value.match(/(\d{2}):(\d{2})/);
+  const match = value.match(/^(\d{2}):(\d{2})/);
   if (!match) return null;
   const hh = Number(match[1]);
   const mm = Number(match[2]);
@@ -28,8 +28,25 @@ function parseHhMmToMinutes(value: string | null | undefined): number | null {
   return hh * 60 + mm;
 }
 
+function parseIsoMs(value: string | null | undefined): number | null {
+  if (!value || !value.includes('T')) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Display helper: ISO report timestamps show HH:MM UTC; legacy HH:MM stays as-is. */
+export function formatReportTime(value: string | null | undefined): string {
+  if (!value) return '—';
+  if (value.includes('T')) {
+    const ms = Date.parse(value);
+    if (Number.isFinite(ms)) return `${new Date(ms).toISOString().slice(11, 16)} UTC`;
+  }
+  return value;
+}
+
 export function extractReportedTime(card: DeckCard): string | null {
   if (card.audit?.reportedAt) return card.audit.reportedAt;
+  if (card.lastActivity && card.lastActivity.includes('T')) return card.lastActivity;
   const match = card.lastActivity?.match(/^(\d{2}:\d{2})/);
   if (match) return match[1];
   return card.startedAt ?? null;
@@ -39,6 +56,12 @@ export function computeAgeMinutes(
   reportedTime: string | null,
   snapshotCapturedAt: string
 ): number | null {
+  const repMs = parseIsoMs(reportedTime);
+  const capMs = parseIsoMs(snapshotCapturedAt);
+  if (repMs !== null && capMs !== null) {
+    const diffMs = capMs - repMs;
+    return diffMs >= 0 ? Math.floor(diffMs / 60_000) : null;
+  }
   const repMin = parseHhMmToMinutes(reportedTime);
   const capMatch = snapshotCapturedAt.match(/T(\d{2}):(\d{2})/);
   if (repMin === null || !capMatch) return null;

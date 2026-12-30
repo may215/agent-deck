@@ -17,7 +17,7 @@ import {APP_VERSION} from '../config/version.ts';
 import type {Locale, TranslationDict} from '../i18n/translations.ts';
 import type {AgentDeckSnapshot, DeckCard} from '../types/snapshot.ts';
 import {formatInteger, formatMissing, formatUsd} from '../lib/format.ts';
-import type {ReportAuditRecord} from '../lib/reportsAudit.ts';
+import {formatReportTime, type ReportAuditRecord} from '../lib/reportsAudit.ts';
 import {StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
 
 interface ReportDetailDrawerProps {
@@ -152,7 +152,7 @@ export function ReportDetailDrawer({
 
   const reportPayload = [
     `Card: ${card.id} — ${card.title}`,
-    `Project: ${formatMissing(card.project)} | Agent: ${formatMissing(card.agent)} | Reported: ${formatMissing(reportedTime)}`,
+    `Project: ${formatMissing(card.project)} | Agent: ${formatMissing(card.agent)} | Reported: ${formatReportTime(reportedTime)}`,
     `Claimed: ${formatMissing(ver?.claimed)}`,
     `Audit State: ${capsuleMeta.label}`,
     `Tests: ${testsLabel}`,
@@ -188,7 +188,7 @@ export function ReportDetailDrawer({
               <span className="font-mono text-slate-900 dark:text-white">{card.id}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
-                {t.reportedTimeLabel}: {formatMissing(reportedTime)}
+                {t.reportedTimeLabel}: {formatReportTime(reportedTime)}
               </span>
             </div>
 

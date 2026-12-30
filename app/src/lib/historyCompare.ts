@@ -116,10 +116,10 @@ export interface SessionCompareDeltas {
   baselineId: string;
   targetId: string;
   tokensDelta: number;
-  costUsdDelta: number;
+  costUsdDelta: number | null;
   durationMinutesDelta: number;
-  contextPeakPctDelta: number;
-  compactionsDelta: number;
+  contextPeakPctDelta: number | null;
+  compactionsDelta: number | null;
 }
 
 export function computeSessionCompareDeltas(
@@ -130,10 +130,19 @@ export function computeSessionCompareDeltas(
     baselineId: baseline.id,
     targetId: target.id,
     tokensDelta: target.tokensTotal - baseline.tokensTotal,
-    costUsdDelta: Number((target.costUsd - baseline.costUsd).toFixed(2)),
+    costUsdDelta:
+      typeof baseline.costUsd === 'number' && typeof target.costUsd === 'number'
+        ? Number((target.costUsd - baseline.costUsd).toFixed(2))
+        : null,
     durationMinutesDelta: target.durationMinutes - baseline.durationMinutes,
-    contextPeakPctDelta: target.contextPeakPct - baseline.contextPeakPct,
-    compactionsDelta: target.compactions - baseline.compactions,
+    contextPeakPctDelta:
+      typeof baseline.contextPeakPct === 'number' && typeof target.contextPeakPct === 'number'
+        ? target.contextPeakPct - baseline.contextPeakPct
+        : null,
+    compactionsDelta:
+      typeof baseline.compactions === 'number' && typeof target.compactions === 'number'
+        ? target.compactions - baseline.compactions
+        : null,
   };
 }
 
@@ -167,7 +176,7 @@ export function buildOvernightReport(
     totalTokens: latest?.tokensToday ?? sessions.reduce((acc, s) => acc + s.tokensTotal, 0),
     totalCostUsd:
       latest?.costUsdToday ??
-      Number(sessions.reduce((acc, s) => acc + s.costUsd, 0).toFixed(2)),
+      Number(sessions.reduce((acc, s) => acc + (s.costUsd ?? 0), 0).toFixed(2)),
     topSessionTitle: topSession?.title ?? null,
     windowStartIso: sorted[0]?.capturedAt ?? null,
     windowEndIso: latest?.capturedAt ?? null,

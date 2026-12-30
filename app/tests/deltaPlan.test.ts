@@ -210,10 +210,10 @@ test('delta4_history_replay_compare_deltas_overnight_report_and_retention_purge'
   // Compare deltas exact math
   const deltas = computeSessionCompareDeltas(history[0], history[1]);
   assert.equal(deltas.tokensDelta, history[1].tokensTotal - history[0].tokensTotal);
-  assert.equal(deltas.costUsdDelta, Number((history[1].costUsd - history[0].costUsd).toFixed(2)));
+  assert.equal(deltas.costUsdDelta, Number((history[1].costUsd! - history[0].costUsd!).toFixed(2)));
   assert.equal(deltas.durationMinutesDelta, history[1].durationMinutes - history[0].durationMinutes);
-  assert.equal(deltas.contextPeakPctDelta, history[1].contextPeakPct - history[0].contextPeakPct);
-  assert.equal(deltas.compactionsDelta, history[1].compactions - history[0].compactions);
+  assert.equal(deltas.contextPeakPctDelta, history[1].contextPeakPct! - history[0].contextPeakPct!);
+  assert.equal(deltas.compactionsDelta, history[1].compactions! - history[0].compactions!);
 
   // Overnight report reconciles with latest stored snapshot
   const report = buildOvernightReport(storedSnapshots, history);

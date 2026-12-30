@@ -86,6 +86,18 @@ let lastSignature = '';
 
 function snapshotSignature(snap) {
   const { sampledAt: _sampledAt, ...stable } = snap;
+  // The live/current history point always carries the collection timestamp.
+  // Mask only that timestamp so unchanged polls stay quiet on SSE while real
+  // metric changes in the current point still change the signature.
+  if (Array.isArray(stable.snapshotHistory) && stable.snapshotHistory.length > 0) {
+    const last = stable.snapshotHistory[stable.snapshotHistory.length - 1];
+    if (last && typeof last.id === 'string' && last.id.startsWith('current-')) {
+      stable.snapshotHistory = [
+        ...stable.snapshotHistory.slice(0, -1),
+        { ...last, id: 'current', capturedAt: 'current' },
+      ];
+    }
+  }
   return JSON.stringify(stable);
 }
 

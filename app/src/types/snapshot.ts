@@ -248,6 +248,13 @@ export interface DailyTotal {
   tokens: number;
   costUsd: number;
   done: number;
+  // Real per-day verification buckets when supplied by the collector.
+  // Absent on older/mock snapshots (callers fall back to the historical estimate).
+  verified?: number;
+  unverified?: number;
+  mismatch?: number;
+  needsDecision?: number;
+  avgCycleMinutes?: number | null;
 }
 
 export interface TotalsSummary {
@@ -394,26 +401,26 @@ export interface ReplayTraceEvent {
   labelEn: string;
   labelHe: string;
   tool: string | null;
-  contextPct: number;
+  contextPct: number | null;
   tokensCumulative: number;
 }
 
 export interface HistoricalSessionRecord {
   id: string;
   title: string;
-  project: string;
-  agent: string;
-  model: string;
+  project: string | null;
+  agent: string | null;
+  model: string | null;
   startedAt: string;
   durationMinutes: number;
-  waitMinutes: number;
+  waitMinutes: number | null;
   cycleMinutes: number;
-  contextPeakPct: number;
-  compactions: number;
+  contextPeakPct: number | null;
+  compactions: number | null;
   tokensTotal: number;
-  costUsd: number;
+  costUsd: number | null;
   outcome: 'verified' | 'mismatch' | 'unverified' | 'running' | 'error';
-  toolCallsCount: number;
+  toolCallsCount: number | null;
   replayEvents: ReplayTraceEvent[];
   modelSwitches?: ModelSwitchEvent[] | null;
 }

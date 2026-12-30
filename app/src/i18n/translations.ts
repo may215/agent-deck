@@ -545,6 +545,7 @@ export interface TranslationDict {
   historyOutcomeCol: string;
   configHealthTitle: string;
   configHealthSubtitle: string;
+  configHealthEmpty: string;
   configCheckHooks: string;
   configCheckSettings: string;
   configCheckSkills: string;
@@ -707,7 +708,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     switchThemeLight: 'מצב בהיר',
     switchThemeDark: 'מצב כהה',
     refreshSnapshot: 'רענן תמונת מצב',
-    simulateStale: 'הדמה נתונים לא עדכניים',
+    simulateStale: 'הדמה נתונים לא עדכניים (דמו)',
     liveActive: 'פעיל · מאסף חי',
     liveStopped: 'נעצר · נתונים לא עדכניים',
     staleBannerTitle: 'נתונים לא עדכניים / Stale data',
@@ -1233,7 +1234,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     historyToolCallsCol: 'קריאות כלים',
     historyOutcomeCol: 'תוצאה',
     configHealthTitle: 'לוח בריאות תצורה (Hooks, Settings, Skills, MCP, מודלים)',
-    configHealthSubtitle: 'בדיקות מוכנות קריאה-בלבד מתוך תמונת המצב המדומה',
+    configHealthSubtitle: 'בדיקות מוכנות קריאה-בלבד מתוך תמונת המצב',
+    configHealthEmpty: 'אין בדיקות תצורה זמינות בתמונת המצב הנוכחית.',
     configCheckHooks: 'Hooks',
     configCheckSettings: 'הגדרות ומדיניות',
     configCheckSkills: 'מיומנויות (Skills)',
@@ -1393,7 +1395,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     switchThemeLight: 'Light mode',
     switchThemeDark: 'Dark mode',
     refreshSnapshot: 'Refresh snapshot',
-    simulateStale: 'Simulate stale data',
+    simulateStale: 'Simulate stale data (Demo)',
     liveActive: 'Live · live collector',
     liveStopped: 'Paused · Stale data',
     staleBannerTitle: 'נתונים לא עדכניים / Stale data',
@@ -1920,6 +1922,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     historyOutcomeCol: 'Outcome',
     configHealthTitle: 'Config Health Panel (Hooks, Settings, Skills, MCP, Model Server)',
     configHealthSubtitle: 'Read-only diagnostic probe state from snapshot contract',
+    configHealthEmpty: 'No configuration checks available in the current snapshot.',
     configCheckHooks: 'Hooks',
     configCheckSettings: 'Settings & Policy',
     configCheckSkills: 'Skills',

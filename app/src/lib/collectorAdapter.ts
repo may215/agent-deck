@@ -1,8 +1,10 @@
 import type {
+  ActivityHeatmapCell,
   AgentDeckSnapshot,
   AgentSession,
   CardFailure,
   CardVerification,
+  DailyTotal,
   DeckAlert,
   DeckCard,
   FailureAuditSummary,
@@ -10,9 +12,15 @@ import type {
   FailureKind,
   FailureTriageEvidence,
   FailureTriageState,
+  HistoricalSessionRecord,
   LaneId,
   LaneSummary,
   ModelSwitchEvent,
+  PreviousPeriodComparison,
+  ReplayTraceEvent,
+  SankeyEdgeRecord,
+  StoredSnapshotEntry,
+  TokenBreakdown,
 } from '../types/snapshot.ts';
 import {DEFAULT_LANE_IDS, isSafeLaneId} from '../types/snapshot.ts';
 import {getModelSwitchState} from './modelBreakdown.ts';
@@ -38,7 +46,17 @@ export interface CollectorSnapshot {
   sessions?: Array<Record<string, unknown>>;
   failures?: Array<Record<string, unknown>>;
   lanes?: Record<string, Record<string, unknown>> | null;
-  totals: {tokensToday: number; costTodayUsd: number; completedToday: number};
+  totals: {
+    tokensToday: number;
+    costTodayUsd: number;
+    completedToday: number;
+    sevenDays?: {tokens?: number; costUsd?: number; daily?: Array<Record<string, unknown>>} | null;
+  };
+  historicalSessions?: Array<Record<string, unknown>>;
+  snapshotHistory?: Array<Record<string, unknown>>;
+  previousPeriod?: Record<string, unknown> | null;
+  activityHeatmap?: Array<Record<string, unknown>>;
+  sankeyFlows?: Array<Record<string, unknown>>;
 }
 
 export function isCollectorSnapshot(value: unknown): value is CollectorSnapshot {
@@ -197,8 +215,36 @@ function mapVerification(
   };
 }
 
+function mapTokens(raw: unknown): TokenBreakdown | null {
+  if (typeof raw === 'number') {
+    return raw > 0 ? {input: raw, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0} : null;
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const cache =
+    value.cache && typeof value.cache === 'object' && !Array.isArray(value.cache)
+      ? (value.cache as Record<string, unknown>)
+      : null;
+  const pick = (candidate: unknown) => (typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : null);
+  const input = pick(value.input);
+  const output = pick(value.output);
+  const reasoning = pick(value.reasoning);
+  const cacheRead = pick(value.cacheRead) ?? pick(cache?.read);
+  const cacheWrite = pick(value.cacheWrite) ?? pick(cache?.write);
+  if (input === null && output === null && reasoning === null && cacheRead === null && cacheWrite === null) {
+    return null;
+  }
+  return {
+    input: input ?? 0,
+    output: output ?? 0,
+    reasoning: reasoning ?? 0,
+    cacheRead: cacheRead ?? 0,
+    cacheWrite: cacheWrite ?? 0,
+  };
+}
+
 function mapCard(raw: Record<string, unknown>): DeckCard {
-  const tokens = Number(raw.tokens) || 0;
+  const tokens = mapTokens(raw.tokens);
   const status = (['waiting', 'running', 'parked', 'done'].includes(String(raw.status))
     ? raw.status
     : 'waiting') as DeckCard['status'];
@@ -214,8 +260,8 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
     startedAt: (raw.startedAt as string) ?? null,
     elapsedMinutes: (raw.elapsedMinutes as number) ?? null,
     lastActivity: (raw.lastActivityAt as string) ?? (raw.updatedAt as string) ?? null,
-    tokens: tokens > 0 ? {input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0} : null,
-    costUsd: (raw.costUsd as number) ?? null,
+    tokens,
+    costUsd: typeof raw.costUsd === 'number' && Number.isFinite(raw.costUsd) ? raw.costUsd : null,
     budget: raw.budget && typeof raw.budget === 'object'
       ? {
           maxMinutes: Number((raw.budget as Record<string, unknown>).maxMinutes) || null,
@@ -386,6 +432,213 @@ function mapLaneSummaries(
   });
 }
 
+function nullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+const REPLAY_KINDS: readonly ReplayTraceEvent['kind'][] = [
+  'start',
+  'tool',
+  'subagent',
+  'compaction',
+  'error',
+  'verify',
+  'finish',
+];
+
+const HISTORY_OUTCOMES: readonly HistoricalSessionRecord['outcome'][] = [
+  'verified',
+  'mismatch',
+  'unverified',
+  'running',
+  'error',
+];
+
+function mapReplayEvents(value: unknown): ReplayTraceEvent[] {
+  if (!Array.isArray(value)) return [];
+  const events: ReplayTraceEvent[] = [];
+  for (const item of value.slice(0, 80)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const kind = REPLAY_KINDS.includes(raw.kind as ReplayTraceEvent['kind'])
+      ? (raw.kind as ReplayTraceEvent['kind'])
+      : 'finish';
+    const time = nullableString(raw.time);
+    if (!time) continue;
+    events.push({
+      offsetMin: finiteNumber(raw.offsetMin) ?? 0,
+      time,
+      kind,
+      labelEn: nullableString(raw.labelEn) ?? time,
+      labelHe: nullableString(raw.labelHe) ?? nullableString(raw.labelEn) ?? time,
+      tool: nullableString(raw.tool),
+      contextPct: finiteNumber(raw.contextPct),
+      tokensCumulative: finiteNumber(raw.tokensCumulative) ?? 0,
+    });
+  }
+  return events;
+}
+
+function mapHistoricalSessions(value: unknown): HistoricalSessionRecord[] {
+  if (!Array.isArray(value)) return [];
+  const out: HistoricalSessionRecord[] = [];
+  for (const item of value.slice(0, 120)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const id = nullableString(raw.id);
+    const title = nullableString(raw.title);
+    const startedAt = nullableString(raw.startedAt);
+    if (!id || !title || !startedAt) continue;
+    const outcome = HISTORY_OUTCOMES.includes(raw.outcome as HistoricalSessionRecord['outcome'])
+      ? (raw.outcome as HistoricalSessionRecord['outcome'])
+      : 'unverified';
+    const duration = finiteNumber(raw.durationMinutes) ?? 0;
+    out.push({
+      id,
+      title,
+      project: nullableString(raw.project),
+      agent: nullableString(raw.agent),
+      model: nullableString(raw.model),
+      startedAt,
+      durationMinutes: duration,
+      waitMinutes: finiteNumber(raw.waitMinutes),
+      cycleMinutes: finiteNumber(raw.cycleMinutes) ?? duration,
+      contextPeakPct: finiteNumber(raw.contextPeakPct),
+      compactions: finiteNumber(raw.compactions),
+      tokensTotal: finiteNumber(raw.tokensTotal) ?? 0,
+      costUsd: finiteNumber(raw.costUsd),
+      outcome,
+      toolCallsCount: finiteNumber(raw.toolCallsCount),
+      replayEvents: mapReplayEvents(raw.replayEvents),
+      modelSwitches: mapModelSwitches(raw.modelSwitches),
+    });
+  }
+  return out;
+}
+
+function mapSnapshotHistory(value: unknown): StoredSnapshotEntry[] {
+  if (!Array.isArray(value)) return [];
+  const out: StoredSnapshotEntry[] = [];
+  for (const item of value.slice(-240)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const capturedAt = nullableString(raw.capturedAt);
+    if (!capturedAt || !Number.isFinite(Date.parse(capturedAt))) continue;
+    out.push({
+      id: nullableString(raw.id) ?? `snap-${capturedAt}`,
+      capturedAt,
+      doneToday: finiteNumber(raw.doneToday) ?? 0,
+      totalToday: finiteNumber(raw.totalToday) ?? 0,
+      tokensToday: finiteNumber(raw.tokensToday) ?? 0,
+      costUsdToday: finiteNumber(raw.costUsdToday) ?? 0,
+      mismatchCount: finiteNumber(raw.mismatchCount) ?? 0,
+      activeCards: finiteNumber(raw.activeCards) ?? 0,
+    });
+  }
+  return out.sort((a, b) => a.capturedAt.localeCompare(b.capturedAt));
+}
+
+function mapActivityHeatmap(value: unknown): ActivityHeatmapCell[] {
+  if (!Array.isArray(value)) return [];
+  const out: ActivityHeatmapCell[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const dayIndex = finiteNumber(raw.dayIndex);
+    const slotIndex = finiteNumber(raw.slotIndex);
+    const dayDate = nullableString(raw.dayDate);
+    const slotLabel = nullableString(raw.slotLabel);
+    if (dayIndex === null || slotIndex === null || !dayDate || !slotLabel) continue;
+    out.push({
+      dayIndex: Math.max(0, Math.min(6, Math.floor(dayIndex))),
+      dayDate,
+      slotIndex: Math.max(0, Math.min(5, Math.floor(slotIndex))),
+      slotLabel,
+      actionsCount: finiteNumber(raw.actionsCount) ?? 0,
+      tokensCount: finiteNumber(raw.tokensCount) ?? 0,
+    });
+  }
+  return out;
+}
+
+function mapSankeyFlows(value: unknown): SankeyEdgeRecord[] {
+  if (!Array.isArray(value)) return [];
+  const out: SankeyEdgeRecord[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const agent = nullableString(raw.agent);
+    const tool = nullableString(raw.tool);
+    const outcome = raw.outcome === 'verified' || raw.outcome === 'active' || raw.outcome === 'mismatch' || raw.outcome === 'error'
+      ? raw.outcome
+      : null;
+    if (!agent || !tool || !outcome) continue;
+    out.push({
+      agent,
+      tool,
+      outcome,
+      count: finiteNumber(raw.count) ?? 0,
+      tokens: finiteNumber(raw.tokens) ?? 0,
+    });
+  }
+  return out;
+}
+
+function mapPreviousPeriod(value: unknown): PreviousPeriodComparison | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const fields = [
+    'prev7dTokens',
+    'prev7dCostUsd',
+    'prev7dDone',
+    'prevAvgCycleMin',
+    'prevAvgWaitMin',
+    'prevVerificationRatePct',
+  ] as const;
+  if (fields.some((field) => finiteNumber(raw[field]) === null)) return undefined;
+  return {
+    prev7dTokens: finiteNumber(raw.prev7dTokens) ?? 0,
+    prev7dCostUsd: finiteNumber(raw.prev7dCostUsd) ?? 0,
+    prev7dDone: finiteNumber(raw.prev7dDone) ?? 0,
+    prevAvgCycleMin: finiteNumber(raw.prevAvgCycleMin) ?? 0,
+    prevAvgWaitMin: finiteNumber(raw.prevAvgWaitMin) ?? 0,
+    prevVerificationRatePct: finiteNumber(raw.prevVerificationRatePct) ?? 0,
+  };
+}
+
+function mapDailyTotals(value: unknown): DailyTotal[] {
+  if (!Array.isArray(value)) return [];
+  const out: DailyTotal[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const date = nullableString(raw.date);
+    if (!date) continue;
+    const day: DailyTotal = {
+      date,
+      tokens: finiteNumber(raw.tokens) ?? 0,
+      costUsd: finiteNumber(raw.costUsd) ?? 0,
+      done: finiteNumber(raw.done) ?? 0,
+    };
+    const verified = finiteNumber(raw.verified);
+    const unverified = finiteNumber(raw.unverified);
+    const mismatch = finiteNumber(raw.mismatch);
+    const needsDecision = finiteNumber(raw.needsDecision);
+    const avgCycleMinutes = finiteNumber(raw.avgCycleMinutes);
+    if (verified !== null) day.verified = verified;
+    if (unverified !== null) day.unverified = unverified;
+    if (mismatch !== null) day.mismatch = mismatch;
+    if (needsDecision !== null) day.needsDecision = needsDecision;
+    if (avgCycleMinutes !== null) day.avgCycleMinutes = avgCycleMinutes;
+    out.push(day);
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
 function mapSession(raw: Record<string, unknown>): AgentSession {
   const tokens = raw.tokens && typeof raw.tokens === 'object'
     ? (raw.tokens as Record<string, unknown>)
@@ -439,6 +692,9 @@ export function applyCollectorSnapshot(base: AgentDeckSnapshot, collector: Colle
         .filter((f): f is CardFailure => Boolean(f))
     : [];
   const lanes = mapLaneSummaries(collector.lanes ?? null, collector.host.lanes, cards);
+  const daily = mapDailyTotals(collector.totals.sevenDays?.daily);
+  const sevenDayTokens = daily.reduce((sum, day) => sum + day.tokens, 0);
+  const sevenDayCost = Number(daily.reduce((sum, day) => sum + day.costUsd, 0).toFixed(2));
   return {
     ...base,
     health: {
@@ -464,12 +720,12 @@ export function applyCollectorSnapshot(base: AgentDeckSnapshot, collector: Colle
     loopAlerts: [],
     contextComposition: undefined,
     gitChanges: undefined,
-    historicalSessions: [],
-    snapshotHistory: [],
+    historicalSessions: mapHistoricalSessions(collector.historicalSessions),
+    snapshotHistory: mapSnapshotHistory(collector.snapshotHistory),
     configHealth: [],
-    previousPeriod: undefined,
-    activityHeatmap: [],
-    sankeyFlows: [],
+    previousPeriod: mapPreviousPeriod(collector.previousPeriod),
+    activityHeatmap: mapActivityHeatmap(collector.activityHeatmap),
+    sankeyFlows: mapSankeyFlows(collector.sankeyFlows),
     hosts: [],
     collectorDiagnostics: undefined,
     totals: {
@@ -486,7 +742,11 @@ export function applyCollectorSnapshot(base: AgentDeckSnapshot, collector: Colle
           cacheWrite: 0,
         },
       },
-      sevenDays: {tokens: 0, costUsd: 0, daily: []},
+      sevenDays: {
+        tokens: daily.length > 0 ? sevenDayTokens : 0,
+        costUsd: daily.length > 0 ? sevenDayCost : 0,
+        daily,
+      },
     },
   };
 }

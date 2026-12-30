@@ -306,12 +306,14 @@ export function collectInboxItems(
             : `דווח כהושלם ללא ראיות בדיקה: ${rec.card.title}`,
         detailEn:
           rec.card.verification?.evidence ??
-          rec.card.reportText ??
-          'Missing verification log.',
+          (rec.card.reportText
+            ? shortFailureText(rec.card.reportText, 220) ?? 'Missing verification log.'
+            : 'Missing verification log.'),
         detailHe:
           rec.card.verification?.evidence ??
-          rec.card.reportText ??
-          'חסר תיעוד הרצת בדיקות.',
+          (rec.card.reportText
+            ? shortFailureText(rec.card.reportText, 220) ?? 'חסר תיעוד הרצת בדיקות.'
+            : 'חסר תיעוד הרצת בדיקות.'),
         ageMinutes: rec.ageMinutes ?? 15,
         project: rec.card.project,
         agent: rec.card.agent,

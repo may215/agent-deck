@@ -16,6 +16,7 @@ import type {AgentDeckSnapshot} from '../types/snapshot.ts';
 import {formatInteger, formatMissing, formatUsd} from '../lib/format.ts';
 import {
   buildReportsAudit,
+  formatReportTime,
   type ReportAuditRecord,
   type ReportAuditState,
 } from '../lib/reportsAudit.ts';
@@ -369,7 +370,7 @@ export function ReportsScreen({
                       {rec.card.title}
                     </h3>
                     <span className="font-mono text-xs leading-4 text-slate-600 dark:text-slate-300">
-                      {rec.card.id} · {formatMissing(rec.reportedTime)}
+                      {rec.card.id} · {formatReportTime(rec.reportedTime)}
                     </span>
                   </div>
 
@@ -561,7 +562,7 @@ export function ReportsScreen({
                       <span>{c.id}</span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {t.reportedTimeLabel}: {formatMissing(rec.reportedTime)}
+                        {t.reportedTimeLabel}: {formatReportTime(rec.reportedTime)}
                       </span>
                     </div>
                   </div>
