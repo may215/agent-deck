@@ -1,0 +1,28 @@
+{
+  "bridgeDir": "~/.config/agent-deck-bridge",
+  "opencodeBaseUrl": "http://127.0.0.1:4096",
+  "passwordFile": "password",
+  "allowedDirectories": [
+    "/path/to/project-a",
+    "/path/to/project-b"
+  ],
+  "pollMs": 5000,
+  "cardPollMs": 10000,
+  "idleGraceMs": 20000,
+  "sessionContextCeiling": 100000,
+  "defaultCardTokenBudget": 250000,
+  "maxCardPromptChars": 20000,
+  "defaultTimeoutMinutes": 30,
+  "minTimeoutMinutes": 1,
+  "maxTimeoutMinutes": 120,
+  "filters": {
+    "maxLogChars": 300,
+    "maxErrorChars": 500,
+    "maxTitleChars": 200,
+    "maxReportTexts": 2,
+    "maxReportTextChars": 1200,
+    "maxReportTotalChars": 2000,
+    "maxDiffStatChars": 2000,
+    "maxChangedFiles": 50
+  }
+}

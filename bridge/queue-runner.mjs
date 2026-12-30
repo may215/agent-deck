@@ -1,0 +1,870 @@
+#!/usr/bin/env node
+// Generic two-lane OpenCode queue runner (zero dependencies, Node 20+).
+// Configuration comes from an optional JSON file plus environment overrides;
+// no personal paths, hostnames, tokens or secrets are stored in this file.
+//
+// Lanes: main / side. Each lane has its own queue, inbox, outbox, state, STOP
+// file and lock. A global STOP file stops both lanes. A card whose directory
+// is already in use waits and is reported; an unauthorized directory is
+// rejected and reported, never silently dropped. STOP files are never deleted.
+//
+// Token discipline: cumulative card token budget is independent from the
+// session context ceiling (max 100K tokens). Console output and reports pass
+// through token-saving filters (redaction, truncation, text caps).
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+export const MAX_SESSION_CONTEXT_TOKENS = 100000;
+export const DEFAULT_CARD_TOKEN_BUDGET = 250000;
+
+export const DEFAULT_FILTERS = Object.freeze({
+  maxLogChars: 300,
+  maxErrorChars: 500,
+  maxTitleChars: 200,
+  maxReportTexts: 2,
+  maxReportTextChars: 1200,
+  maxReportTotalChars: 2000,
+  maxDiffStatChars: 2000,
+  maxChangedFiles: 50,
+});
+
+export const DEFAULT_CONFIG = Object.freeze({
+  opencodeBaseUrl: 'http://127.0.0.1:4096',
+  passwordFile: 'password',
+  allowedDirectories: [],
+  pollMs: 5000,
+  cardPollMs: 10000,
+  sessionContextCeiling: MAX_SESSION_CONTEXT_TOKENS,
+  defaultCardTokenBudget: DEFAULT_CARD_TOKEN_BUDGET,
+  maxCardPromptChars: 20000,
+  defaultTimeoutMinutes: 30,
+  minTimeoutMinutes: 1,
+  maxTimeoutMinutes: 120,
+  filters: DEFAULT_FILTERS,
+});
+
+export const LANES = Object.freeze({
+  main: Object.freeze({
+    name: 'main',
+    queueFiles: ['queue-main.json', 'queue.json'],
+    inboxFiles: ['inbox-main.json', 'inbox.json'],
+    outbox: 'outbox-main.json',
+    mirrorOutbox: ['outbox.json'],
+    queueOutbox: 'queue-outbox-main.json',
+    mirrorQueueOutbox: ['queue-outbox.json'],
+    state: 'state-main.json',
+    legacyState: 'bridge-state.json',
+    stop: 'STOP-main',
+  }),
+  side: Object.freeze({
+    name: 'side',
+    queueFiles: ['queue-side.json'],
+    inboxFiles: ['inbox-side.json'],
+    outbox: 'outbox-side.json',
+    mirrorOutbox: [],
+    queueOutbox: 'queue-outbox-side.json',
+    mirrorQueueOutbox: [],
+    state: 'state-side.json',
+    legacyState: null,
+    stop: 'STOP-side',
+  }),
+});
+const LANE_LIST = Object.values(LANES);
+
+const SECRET_PATTERNS = [
+  /\b(sk-[A-Za-z0-9_-]{16,})\b/g,
+  /\b(gh[pousr]_[A-Za-z0-9]{20,})\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\b(xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b(api[_-]?key|password|passwd|secret|token|authorization)\s*[:=]\s*["']?[^\s"',;]+/gi,
+];
+
+export function redactSecrets(value) {
+  if (typeof value !== 'string') return value;
+  let out = value;
+  for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
+  return out;
+}
+
+export function short(value, max = 200) {
+  const clean = redactSecrets(String(value ?? '')).replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) return clean;
+  return clean.slice(0, Math.max(0, max - 3)) + '...';
+}
+
+export function filterTexts(texts, filters = DEFAULT_FILTERS) {
+  const f = { ...DEFAULT_FILTERS, ...filters };
+  const out = [];
+  let total = 0;
+  const list = Array.isArray(texts) ? texts : [];
+  for (const raw of list) {
+    if (out.length >= f.maxReportTexts) break;
+    if (typeof raw !== 'string') continue;
+    const clean = redactSecrets(raw).trim();
+    if (!clean || out.includes(clean)) continue;
+    const remaining = f.maxReportTotalChars - total;
+    if (remaining <= 0) break;
+    const piece = clean.slice(0, Math.min(f.maxReportTextChars, remaining));
+    if (!piece) break;
+    out.push(piece);
+    total += piece.length;
+  }
+  return out;
+}
+
+export function extractTexts(messages, filters = DEFAULT_FILTERS) {
+  const texts = [];
+  const list = messages?.data ?? messages ?? [];
+  for (const m of Array.isArray(list) ? list : []) {
+    const parts = m?.parts ?? m?.content ?? [];
+    for (const p of Array.isArray(parts) ? parts : []) {
+      if (p?.type && p.type !== 'text') continue; // skip reasoning/tool parts
+      if (typeof p?.text === 'string' && p.text.trim()) texts.push(p.text.trim());
+    }
+  }
+  return filterTexts(texts, filters);
+}
+
+export function filterTokens(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const num = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+  const out = {
+    input: num(raw.input),
+    output: num(raw.output),
+    reasoning: num(raw.reasoning),
+  };
+  if (raw.cache && typeof raw.cache === 'object') {
+    out.cache = { read: num(raw.cache.read), write: num(raw.cache.write) };
+  }
+  if (raw.context !== undefined) out.context = num(raw.context);
+  return out;
+}
+
+export function readTokenUsage(info) {
+  const tok = info?.tokens && typeof info.tokens === 'object' ? info.tokens : {};
+  const toNum = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+  const cumulative = toNum(tok.input ?? info?.cumulative_input_tokens ?? info?.cumulativeInputTokens);
+  const context = toNum(
+    info?.context_tokens ?? info?.contextTokens ?? tok.context ?? info?.context?.tokens ?? info?.context?.used
+  );
+  return { cumulativeInput: cumulative ?? 0, contextTokens: context };
+}
+
+// Keeps the two limits independent:
+// - session context ceiling: context tokens in one session (hard max 100K)
+// - card token budget: cumulative input tokens across the whole card (no 100K cap)
+export function evaluateLimits({
+  cumulativeInputTokens = 0,
+  contextTokens = null,
+  cardTokenBudget = DEFAULT_CARD_TOKEN_BUDGET,
+  sessionContextCeiling = MAX_SESSION_CONTEXT_TOKENS,
+} = {}) {
+  const cumulative = Number(cumulativeInputTokens) || 0;
+  const context = contextTokens === null || contextTokens === undefined ? null : Number(contextTokens);
+  if (context !== null && Number.isFinite(context) && context > sessionContextCeiling) {
+    return { exceeded: 'context', state: 'context-ceiling-exceeded', limit: sessionContextCeiling };
+  }
+  if (cumulative > cardTokenBudget) {
+    return { exceeded: 'budget', state: 'token-budget-exceeded', limit: cardTokenBudget };
+  }
+  return { exceeded: null, state: null, limit: null };
+}
+
+export function sanitizeGitState(raw, filters = DEFAULT_FILTERS) {
+  const f = { ...DEFAULT_FILTERS, ...filters };
+  if (!raw || typeof raw !== 'object') return { branch: '', changed_files: [], diff_stat: '' };
+  if (raw.error) return { error: short(raw.error, f.maxErrorChars) };
+  return {
+    branch: short(raw.branch ?? '', 120),
+    changed_files: Array.isArray(raw.changed_files)
+      ? raw.changed_files.slice(0, f.maxChangedFiles).map((line) => short(line, 300))
+      : [],
+    diff_stat: short(raw.diff_stat ?? '', f.maxDiffStatChars),
+  };
+}
+
+export function sanitizeReport(report, filters = DEFAULT_FILTERS) {
+  const f = { ...DEFAULT_FILTERS, ...filters };
+  const out = { ...report };
+  if (typeof out.title === 'string') out.title = short(out.title, f.maxTitleChars);
+  if (typeof out.error === 'string') out.error = short(out.error, f.maxErrorChars);
+  if (out.tokens !== undefined) out.tokens = filterTokens(out.tokens);
+  if (Array.isArray(out.last_texts)) out.last_texts = filterTexts(out.last_texts, f);
+  if (out.git !== undefined) out.git = sanitizeGitState(out.git, f);
+  return out;
+}
+
+function expandHome(value) {
+  if (typeof value !== 'string') return value;
+  if (value === '~') return homedir();
+  if (value.startsWith('~/')) return join(homedir(), value.slice(2));
+  return value;
+}
+
+function readJsonFile(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function positiveNumber(value, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(Math.max(n, min), max);
+}
+
+function nonNegativeNumber(value, fallback) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return n;
+}
+
+export function loadConfig(env = process.env, argv = process.argv) {
+  const configArgIndex = argv.indexOf('--config');
+  const configPath =
+    env.AGENT_DECK_BRIDGE_CONFIG ||
+    (configArgIndex >= 0 ? argv[configArgIndex + 1] : null) ||
+    (argv.find((a) => a.startsWith('--config='))?.slice('--config='.length)) ||
+    null;
+  const fileRaw = configPath ? readJsonFile(configPath) : null;
+  const raw = fileRaw && typeof fileRaw === 'object' && !Array.isArray(fileRaw) ? fileRaw : {};
+  const rawFilters = raw.filters && typeof raw.filters === 'object' ? raw.filters : {};
+
+  const pick = (envKey, rawValue, fallback) => {
+    if (env[envKey] !== undefined && env[envKey] !== '') return env[envKey];
+    if (rawValue !== undefined && rawValue !== null) return rawValue;
+    return fallback;
+  };
+
+  const dir = resolve(expandHome(pick('AGENT_DECK_BRIDGE_DIR', raw.bridgeDir, join(homedir(), '.config', 'agent-deck-bridge'))));
+  const base = String(pick('AGENT_DECK_BRIDGE_BASE', raw.opencodeBaseUrl, DEFAULT_CONFIG.opencodeBaseUrl)).replace(/\/+$/, '');
+  const passwordRaw = expandHome(pick('AGENT_DECK_BRIDGE_PASSWORD_FILE', raw.passwordFile, DEFAULT_CONFIG.passwordFile));
+  const passwordFile = resolve(dir, passwordRaw);
+
+  const allowedEnv = env.AGENT_DECK_BRIDGE_ALLOWED_DIRS;
+  const allowedRaw = allowedEnv !== undefined && allowedEnv !== ''
+    ? allowedEnv.split(',')
+    : Array.isArray(raw.allowedDirectories)
+      ? raw.allowedDirectories
+      : [];
+  const allowedDirectories = allowedRaw
+    .map((d) => (typeof d === 'string' ? d.trim() : ''))
+    .filter(Boolean)
+    .map((d) => resolve(expandHome(d)));
+
+  const pollMs = positiveNumber(pick('AGENT_DECK_BRIDGE_POLL_MS', raw.pollMs, DEFAULT_CONFIG.pollMs), DEFAULT_CONFIG.pollMs, { min: 20 });
+  const cardPollMs = positiveNumber(pick('AGENT_DECK_BRIDGE_CARD_POLL_MS', raw.cardPollMs, DEFAULT_CONFIG.cardPollMs), DEFAULT_CONFIG.cardPollMs, { min: 20 });
+  const idleGraceMs = nonNegativeNumber(
+    pick('AGENT_DECK_BRIDGE_IDLE_GRACE_MS', raw.idleGraceMs, Math.min(20000, cardPollMs * 2)),
+    Math.min(20000, cardPollMs * 2)
+  );
+  const sessionContextCeiling = positiveNumber(
+    pick('AGENT_DECK_BRIDGE_SESSION_CONTEXT_CEILING', raw.sessionContextCeiling, MAX_SESSION_CONTEXT_TOKENS),
+    MAX_SESSION_CONTEXT_TOKENS,
+    { min: 1, max: MAX_SESSION_CONTEXT_TOKENS }
+  );
+  const defaultCardTokenBudget = positiveNumber(
+    pick('AGENT_DECK_BRIDGE_DEFAULT_CARD_TOKEN_BUDGET', raw.defaultCardTokenBudget, DEFAULT_CARD_TOKEN_BUDGET),
+    DEFAULT_CARD_TOKEN_BUDGET,
+    { min: 1 }
+  );
+  const filters = {
+    maxLogChars: positiveNumber(pick('AGENT_DECK_BRIDGE_MAX_LOG_CHARS', rawFilters.maxLogChars, DEFAULT_FILTERS.maxLogChars), DEFAULT_FILTERS.maxLogChars, { min: 40 }),
+    maxErrorChars: positiveNumber(pick('AGENT_DECK_BRIDGE_MAX_ERROR_CHARS', rawFilters.maxErrorChars, DEFAULT_FILTERS.maxErrorChars), DEFAULT_FILTERS.maxErrorChars, { min: 40 }),
+    maxTitleChars: positiveNumber(rawFilters.maxTitleChars, DEFAULT_FILTERS.maxTitleChars, { min: 40 }),
+    maxReportTexts: positiveNumber(rawFilters.maxReportTexts, DEFAULT_FILTERS.maxReportTexts, { min: 1 }),
+    maxReportTextChars: positiveNumber(rawFilters.maxReportTextChars, DEFAULT_FILTERS.maxReportTextChars, { min: 100 }),
+    maxReportTotalChars: positiveNumber(rawFilters.maxReportTotalChars, DEFAULT_FILTERS.maxReportTotalChars, { min: 100 }),
+    maxDiffStatChars: positiveNumber(rawFilters.maxDiffStatChars, DEFAULT_FILTERS.maxDiffStatChars, { min: 100 }),
+    maxChangedFiles: positiveNumber(rawFilters.maxChangedFiles, DEFAULT_FILTERS.maxChangedFiles, { min: 1 }),
+  };
+
+  return {
+    configPath,
+    dir,
+    base,
+    passwordFile,
+    allowedDirectories,
+    pollMs,
+    cardPollMs,
+    idleGraceMs,
+    sessionContextCeiling,
+    defaultCardTokenBudget,
+    maxCardPromptChars: positiveNumber(pick('AGENT_DECK_BRIDGE_MAX_CARD_PROMPT_CHARS', raw.maxCardPromptChars, DEFAULT_CONFIG.maxCardPromptChars), DEFAULT_CONFIG.maxCardPromptChars, { min: 100 }),
+    defaultTimeoutMinutes: positiveNumber(raw.defaultTimeoutMinutes, DEFAULT_CONFIG.defaultTimeoutMinutes, { min: 1, max: 120 }),
+    minTimeoutMinutes: positiveNumber(raw.minTimeoutMinutes, DEFAULT_CONFIG.minTimeoutMinutes, { min: 1, max: 120 }),
+    maxTimeoutMinutes: positiveNumber(raw.maxTimeoutMinutes, DEFAULT_CONFIG.maxTimeoutMinutes, { min: 1, max: 120 }),
+    filters,
+  };
+}
+
+let ACTIVE = null;
+let AUTH = null;
+
+function cfg() {
+  if (!ACTIVE) ACTIVE = loadConfig();
+  return ACTIVE;
+}
+
+function authHeader() {
+  if (AUTH) return AUTH;
+  const c = cfg();
+  const password = readFileSync(c.passwordFile, 'utf8').trim();
+  AUTH = 'Basic ' + Buffer.from(`opencode:${password}`).toString('base64');
+  return AUTH;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const now = () => new Date().toISOString();
+
+function log(lane, msg) {
+  const c = cfg();
+  const tag = lane ? `[${lane}] ` : '';
+  console.log(`${new Date().toLocaleTimeString()} ${tag}${short(msg, c.filters.maxLogChars)}`);
+}
+
+function writeJson(path, obj) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = path + '.tmp';
+  writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
+  renameSync(tmp, path);
+}
+
+async function api(method, path, body) {
+  const c = cfg();
+  const res = await fetch(c.base + path, {
+    method,
+    headers: { authorization: authHeader(), 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${short(text, 300)}`);
+  return json;
+}
+
+function gitState(directory) {
+  const c = cfg();
+  try {
+    const gitOpts = { timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] };
+    const status = execFileSync('git', ['-C', directory, 'status', '--porcelain'], gitOpts).toString().trim();
+    const diff = execFileSync('git', ['-C', directory, 'diff', '--stat'], gitOpts).toString().trim();
+    const branch = execFileSync('git', ['-C', directory, 'branch', '--show-current'], gitOpts).toString().trim();
+    return sanitizeGitState({
+      branch,
+      changed_files: status ? status.split('\n').slice(0, c.filters.maxChangedFiles) : [],
+      diff_stat: diff,
+    }, c.filters);
+  } catch (err) {
+    return { error: short(err, c.filters.maxErrorChars) };
+  }
+}
+
+export function validateCard(card, config = cfg()) {
+  if (!card || typeof card !== 'object') return { ok: false, reason: 'invalid_card' };
+  if (typeof card.id !== 'string' || !/^[a-z0-9][a-z0-9-]{2,60}$/.test(card.id)) return { ok: false, reason: 'invalid_id' };
+  if (typeof card.directory !== 'string' || !card.directory) return { ok: false, reason: 'missing_directory' };
+  const directory = resolve(card.directory);
+  if (!config.allowedDirectories.includes(directory)) {
+    return { ok: false, reason: 'directory_not_allowed', error: `directory not allowed: ${short(card.directory, 200)}` };
+  }
+  if (typeof card.prompt !== 'string' || card.prompt.length === 0 || card.prompt.length > config.maxCardPromptChars) {
+    return { ok: false, reason: 'invalid_prompt' };
+  }
+  return { ok: true };
+}
+
+export function validCard(card, config = cfg()) {
+  return validateCard(card, config).ok;
+}
+
+const globalStopPath = () => join(cfg().dir, 'STOP');
+const laneStopPath = (lane) => join(cfg().dir, lane.stop);
+export function isGlobalStop() { return existsSync(globalStopPath()); }
+export function isLaneStop(lane) { return existsSync(laneStopPath(lane)); }
+export function isStopped(lane) { return isGlobalStop() || isLaneStop(lane); }
+
+function laneOutboxPaths(lane) {
+  const c = cfg();
+  return [join(c.dir, lane.outbox), ...lane.mirrorOutbox.map((f) => join(c.dir, f))];
+}
+function writeLaneOutbox(lane, out) {
+  const c = cfg();
+  const payload = sanitizeReport({ ...out, lane: lane.name }, c.filters);
+  for (const p of laneOutboxPaths(lane)) writeJson(p, payload);
+}
+function laneQueueOutboxPaths(lane) {
+  return [join(cfg().dir, lane.queueOutbox), ...lane.mirrorQueueOutbox.map((f) => join(cfg().dir, f))];
+}
+function writeLaneQueueOutbox(lane, summary) {
+  const c = cfg();
+  const payload = sanitizeReport({ ...summary, lane: lane.name }, c.filters);
+  for (const p of laneQueueOutboxPaths(lane)) writeJson(p, payload);
+}
+function reportPaths(lane, id) {
+  const c = cfg();
+  const safeId = /^[a-z0-9][a-z0-9-]{0,80}$/.test(id) ? id : 'invalid-card';
+  const paths = [join(c.dir, 'reports', `${lane.name}-${safeId}.json`)];
+  if (lane.name === 'main') paths.push(join(c.dir, 'reports', `${safeId}.json`));
+  return paths;
+}
+function writeReport(lane, id, out) {
+  const c = cfg();
+  const payload = sanitizeReport({ ...out, lane: lane.name }, c.filters);
+  for (const p of reportPaths(lane, id)) writeJson(p, payload);
+}
+
+function statePath(lane) { return join(cfg().dir, lane.state); }
+function loadState(lane) {
+  const c = cfg();
+  const p = statePath(lane);
+  if (!existsSync(p) && lane.legacyState) {
+    const legacyPath = join(c.dir, lane.legacyState);
+    if (existsSync(legacyPath)) {
+      const legacy = readJsonFile(legacyPath) ?? { processed: [] };
+      const migrated = {
+        lane: lane.name,
+        processed: Array.isArray(legacy?.processed) ? legacy.processed : [],
+        rejected: Array.isArray(legacy?.rejected) ? legacy.rejected : [],
+      };
+      writeJson(p, migrated);
+      return migrated;
+    }
+  }
+  const raw = readJsonFile(p);
+  const state = raw && typeof raw === 'object' ? raw : {};
+  state.lane = lane.name;
+  if (!Array.isArray(state.processed)) state.processed = [];
+  if (!Array.isArray(state.rejected)) state.rejected = [];
+  return state;
+}
+function saveState(lane, state) { writeJson(statePath(lane), state); }
+
+function readLaneQueue(lane) {
+  const c = cfg();
+  const files = [];
+  for (const name of lane.queueFiles) {
+    const p = join(c.dir, name);
+    if (!existsSync(p)) continue;
+    const q = readJsonFile(p);
+    if (!q || typeof q !== 'object') continue;
+    let mtime = 0;
+    try { mtime = statSync(p).mtimeMs; } catch {}
+    files.push({ name, mtime, queue: q });
+  }
+  if (files.length === 0) return null;
+  const withId = files.filter((f) => typeof f.queue.queue_id === 'string' && f.queue.queue_id);
+  withId.sort((a, b) => b.mtime - a.mtime);
+  const queueId = withId[0]?.queue?.queue_id ?? null;
+  const cards = [];
+  const seen = new Set();
+  for (const f of files) {
+    const list = Array.isArray(f.queue.cards) ? f.queue.cards : [];
+    for (const card of list) {
+      const id = card && typeof card.id === 'string' ? card.id : null;
+      if (id) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      cards.push(card);
+    }
+  }
+  return { queueId, cards };
+}
+
+function readLaneInbox(lane) {
+  const c = cfg();
+  for (const name of lane.inboxFiles) {
+    const p = join(c.dir, name);
+    if (existsSync(p)) return readJsonFile(p);
+  }
+  return null;
+}
+
+// --- Locks ---------------------------------------------------------------
+function pidAlive(pid) {
+  if (!pid || typeof pid !== 'number') return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
+}
+function lockIsStale(cur, nowMs) {
+  if (!cur || !pidAlive(cur.pid)) return true;
+  const acquired = Date.parse(cur.acquired_at || '');
+  return !Number.isFinite(acquired) || nowMs - acquired > 3 * 60 * 60 * 1000;
+}
+function acquireFileLock(lockPath, info, nowMs) {
+  const c = cfg();
+  mkdirSync(join(c.dir, 'locks'), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const full = {
+      ...info,
+      pid: process.pid,
+      acquired_at: new Date(nowMs).toISOString(),
+      token: `${process.pid}-${nowMs}-${Math.random().toString(36).slice(2)}`,
+    };
+    try {
+      writeFileSync(lockPath, JSON.stringify(full, null, 2) + '\n', { flag: 'wx' });
+      return { ok: true, lockPath, info: full };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const cur = readJsonFile(lockPath);
+      if (attempt === 0 && lockIsStale(cur, nowMs)) {
+        try { unlinkSync(lockPath); } catch {}
+        continue;
+      }
+      return { ok: false, holder: cur || {} };
+    }
+  }
+  return { ok: false, holder: {} };
+}
+function releaseFileLock(lock) {
+  if (!lock?.ok) return;
+  try {
+    const cur = readJsonFile(lock.lockPath);
+    if (!cur || cur.token === lock.info.token) unlinkSync(lock.lockPath);
+  } catch {}
+}
+function dirLockPath(directory) {
+  const c = cfg();
+  const normalized = resolve(directory);
+  const hash = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+  return join(c.dir, 'locks', `dir-${hash}.lock`);
+}
+function acquireLaneLock(lane, card) {
+  const nowMs = Date.now();
+  return acquireFileLock(join(cfg().dir, `lane-${lane.name}.lock`), {
+    kind: 'lane', lane: lane.name, card_id: card.id, acquired_at: new Date(nowMs).toISOString(),
+  }, nowMs);
+}
+function acquireDirLock(lane, card) {
+  const nowMs = Date.now();
+  return acquireFileLock(dirLockPath(card.directory), {
+    kind: 'directory', directory: resolve(card.directory), lane: lane.name, card_id: card.id,
+  }, nowMs);
+}
+
+// --- Waiting / rejection reporting --------------------------------------
+const waitingLogKeys = new Set();
+function writeWaiting(lane, waiting) {
+  writeJson(join(cfg().dir, `waiting-${lane.name}.json`), { lane: lane.name, updated_at: now(), waiting });
+}
+function reportWaiting(lane, card, holder, reason) {
+  const key = `${lane.name}:${card.id}:${holder?.lane || ''}:${holder?.card_id || ''}:${reason}`;
+  if (!waitingLogKeys.has(key)) {
+    waitingLogKeys.add(key);
+    log(lane.name, `card ${card.id} waiting (${reason}) held_by=${holder?.lane || '?'}/${holder?.card_id || '?'}`);
+  }
+  return {
+    id: card.id,
+    state: 'waiting',
+    reason,
+    blocked_by: { lane: holder?.lane ?? null, card_id: holder?.card_id ?? null },
+  };
+}
+
+function cardIdentity(card) {
+  if (card && typeof card.id === 'string' && card.id) return card.id;
+  return 'invalid-' + createHash('sha256').update(JSON.stringify(card ?? null)).digest('hex').slice(0, 10);
+}
+
+function rejectCard(card, lane, state, reason, error) {
+  const c = cfg();
+  const rawId = cardIdentity(card);
+  const reportId = /^[a-z0-9][a-z0-9-]{0,80}$/.test(rawId) ? rawId : 'invalid-card';
+  if (rawId && !state.processed.includes(rawId)) {
+    state.processed.push(rawId);
+    state.rejected.push({ id: rawId, reason, at: now() });
+    saveState(lane, state);
+  }
+  const out = {
+    id: rawId,
+    title: card?.title != null ? short(card.title, c.filters.maxTitleChars) : null,
+    lane: lane.name,
+    state: 'rejected',
+    reason,
+    error: error || (reason === 'directory_not_allowed'
+      ? `directory not allowed: ${short(card?.directory, 200)}`
+      : `invalid card: ${reason}`),
+    updated_at: now(),
+  };
+  writeLaneOutbox(lane, out);
+  writeReport(lane, reportId, out);
+  log(lane.name, `card ${rawId} rejected (${reason})`);
+  return out;
+}
+
+// --- Card execution -------------------------------------------------------
+async function runCard(card, lane) {
+  const c = cfg();
+  const timeoutMs = Math.min(
+    Math.max(Number(card.timeout_minutes ?? c.defaultTimeoutMinutes), c.minTimeoutMinutes),
+    c.maxTimeoutMinutes
+  ) * 60 * 1000;
+  const requestedBudget = card.token_budget === undefined || card.token_budget === null
+    ? c.defaultCardTokenBudget
+    : Number(card.token_budget);
+  const effectiveBudget = Number.isFinite(requestedBudget) && requestedBudget > 0
+    ? requestedBudget
+    : c.defaultCardTokenBudget;
+  const out = {
+    id: card.id,
+    title: short(card.title, c.filters.maxTitleChars),
+    lane: lane.name,
+    directory: card.directory,
+    state: 'creating-session',
+    token_budget: effectiveBudget,
+    session_context_ceiling: c.sessionContextCeiling,
+    updated_at: now(),
+  };
+  writeLaneOutbox(lane, out);
+  const sessionBody = { title: card.title, location: { directory: card.directory } };
+  if (card.agent) sessionBody.agent = card.agent;
+  if (card.model) sessionBody.model = card.model;
+  const created = await api('POST', '/api/session', sessionBody);
+  const sessionId = created?.data?.id ?? created?.id;
+  if (!sessionId) throw new Error('session create returned no id');
+  out.session_id = sessionId;
+  out.state = 'sending-prompt';
+  out.updated_at = now();
+  writeLaneOutbox(lane, out);
+
+  await api('POST', `/api/session/${sessionId}/prompt`, { text: card.prompt });
+  out.state = 'running';
+  out.started_at = now();
+  out.updated_at = now();
+  writeLaneOutbox(lane, out);
+  log(lane.name, `card ${card.id} running`);
+
+  const start = Date.now();
+  let idleChecks = 0;
+  let usage = { cumulativeInput: 0, contextTokens: null };
+  while (Date.now() - start < timeoutMs) {
+    await sleep(c.cardPollMs);
+    let active = {};
+    let info = null;
+    try { active = (await api('GET', '/api/session/active'))?.data ?? {}; } catch {}
+    try { info = (await api('GET', `/api/session/${sessionId}`))?.data ?? null; } catch {}
+    const isActive = Object.prototype.hasOwnProperty.call(active, sessionId);
+    out.updated_at = now();
+    out.outcome = info?.outcome ?? null;
+    out.tokens = filterTokens(info?.tokens);
+    usage = readTokenUsage(info);
+    out.context_tokens = usage.contextTokens;
+    writeLaneOutbox(lane, out);
+    if (isActive && isStopped(lane)) {
+      try { await api('POST', `/api/session/${sessionId}/interrupt`, {}); } catch {}
+      out.state = 'stopped';
+      out.stop_reason = isGlobalStop() ? 'global-stop' : 'lane-stop';
+      break;
+    }
+    const limit = evaluateLimits({
+      cumulativeInputTokens: usage.cumulativeInput,
+      contextTokens: usage.contextTokens,
+      cardTokenBudget: effectiveBudget,
+      sessionContextCeiling: c.sessionContextCeiling,
+    });
+    if (isActive && limit.exceeded) {
+      try { await api('POST', `/api/session/${sessionId}/interrupt`, {}); } catch {}
+      out.state = limit.state;
+      out.limit_reason = limit.exceeded === 'context' ? 'session-context-ceiling' : 'card-token-budget';
+      out.limit_value = limit.limit;
+      break;
+    }
+    if (!isActive && Date.now() - start > c.idleGraceMs) {
+      idleChecks += 1;
+      if (idleChecks >= 2) break;
+    } else idleChecks = 0;
+  }
+  let messages = null;
+  try { messages = await api('GET', `/api/session/${sessionId}/message?limit=10&order=desc`); } catch {}
+  if (out.state === 'running') out.state = Date.now() - start >= timeoutMs ? 'timeout' : 'done';
+  out.finished_at = now();
+  out.updated_at = now();
+  out.last_texts = extractTexts(messages, c.filters);
+  out.git = gitState(card.directory);
+  writeLaneOutbox(lane, out);
+  writeReport(lane, card.id, out);
+  const tok = out.tokens || {};
+  log(lane.name, `card ${card.id} ${out.state} outcome=${out.outcome ?? 'null'} tokens_in=${tok.input ?? 0}/${effectiveBudget} ctx=${usage.contextTokens ?? 'n/a'}/${c.sessionContextCeiling}`);
+  return out;
+}
+
+async function runOne(card, lane, state) {
+  const c = cfg();
+  state.processed.push(card.id);
+  saveState(lane, state);
+  try {
+    return await runCard(card, lane);
+  } catch (err) {
+    const out = {
+      id: card.id,
+      title: card.title != null ? short(card.title, c.filters.maxTitleChars) : null,
+      lane: lane.name,
+      directory: card.directory,
+      state: 'failed',
+      error: short(err, c.filters.maxErrorChars),
+      updated_at: now(),
+    };
+    writeLaneOutbox(lane, out);
+    writeReport(lane, card.id, out);
+    log(lane.name, `card ${card.id} failed: ${short(err, c.filters.maxErrorChars)}`);
+    return out;
+  }
+}
+
+function readQueueSummary(lane, queueId) {
+  const existing = readJsonFile(join(cfg().dir, lane.queueOutbox));
+  if (existing && existing.queue_id === queueId && existing.lane === lane.name) {
+    if (!Array.isArray(existing.results)) existing.results = [];
+    if (!Array.isArray(existing.waiting)) existing.waiting = [];
+    return existing;
+  }
+  return { lane: lane.name, queue_id: queueId, state: 'running', results: [], waiting: [], updated_at: now() };
+}
+function pushResult(summary, result) {
+  const idx = summary.results.findIndex((r) => r.id === result.id);
+  const item = { id: result.id, state: result.state, outcome: result.outcome ?? null };
+  if (result.reason) item.reason = result.reason;
+  if (idx >= 0) summary.results[idx] = item; else summary.results.push(item);
+  summary.updated_at = now();
+}
+
+async function tickLane(lane, state) {
+  const queue = readLaneQueue(lane);
+  const cards = Array.isArray(queue?.cards) ? queue.cards : [];
+  const pending = cards.filter((c) => !state.processed.includes(cardIdentity(c)));
+
+  if (queue && (queue.queueId || cards.length > 0)) {
+    const summary = readQueueSummary(lane, queue.queueId ?? null);
+    summary.waiting = [];
+    summary.updated_at = now();
+    writeLaneQueueOutbox(lane, summary);
+
+    for (const card of pending) {
+      if (isStopped(lane)) {
+        summary.state = 'stopped';
+        summary.updated_at = now();
+        writeLaneQueueOutbox(lane, summary);
+        writeWaiting(lane, summary.waiting);
+        return;
+      }
+      const v = validateCard(card);
+      if (!v.ok) {
+        const out = rejectCard(card, lane, state, v.reason, v.error);
+        pushResult(summary, out);
+        writeLaneQueueOutbox(lane, summary);
+        continue;
+      }
+      const laneLock = acquireLaneLock(lane, card);
+      if (!laneLock.ok) {
+        summary.waiting.push(reportWaiting(lane, card, laneLock.holder, 'lane_locked'));
+        continue;
+      }
+      const dirLock = acquireDirLock(lane, card);
+      if (!dirLock.ok) {
+        releaseFileLock(laneLock);
+        summary.waiting.push(reportWaiting(lane, card, dirLock.holder, 'directory_locked'));
+        continue;
+      }
+      let result;
+      try {
+        result = await runOne(card, lane, state);
+      } finally {
+        releaseFileLock(dirLock);
+        releaseFileLock(laneLock);
+      }
+      pushResult(summary, result);
+      writeLaneQueueOutbox(lane, summary);
+    }
+
+    const remaining = cards.filter((c) => !state.processed.includes(cardIdentity(c)));
+    if (isStopped(lane)) summary.state = 'stopped';
+    else if (remaining.length === 0) summary.state = 'done';
+    else summary.state = 'running';
+    summary.updated_at = now();
+    writeLaneQueueOutbox(lane, summary);
+    writeWaiting(lane, summary.waiting);
+    return;
+  }
+
+  // No pending queue cards: clear stale waiting report and fall back to inbox.
+  if (queue) writeWaiting(lane, []);
+  const card = readLaneInbox(lane);
+  if (!card) return;
+  if (state.processed.includes(cardIdentity(card))) return;
+  if (isStopped(lane)) return;
+  const v = validateCard(card);
+  if (!v.ok) { rejectCard(card, lane, state, v.reason, v.error); return; }
+  const laneLock = acquireLaneLock(lane, card);
+  if (!laneLock.ok) { reportWaiting(lane, card, laneLock.holder, 'lane_locked'); return; }
+  const dirLock = acquireDirLock(lane, card);
+  if (!dirLock.ok) {
+    releaseFileLock(laneLock);
+    const w = reportWaiting(lane, card, dirLock.holder, 'directory_locked');
+    writeWaiting(lane, [w]);
+    const out = {
+      id: card.id, title: short(card.title, cfg().filters.maxTitleChars), lane: lane.name,
+      directory: card.directory, state: 'waiting', reason: 'directory_locked',
+      blocked_by: w.blocked_by, updated_at: now(),
+    };
+    writeLaneOutbox(lane, out);
+    return;
+  }
+  try {
+    await runOne(card, lane, state);
+  } finally {
+    releaseFileLock(dirLock);
+    releaseFileLock(laneLock);
+  }
+}
+
+async function laneLoop(lane, config) {
+  const state = loadState(lane);
+  log(lane.name, `lane started (queue=${lane.queueFiles.join('|')})`);
+  while (true) {
+    try {
+      await tickLane(lane, state);
+    } catch (err) {
+      log(lane.name, `lane tick error: ${short(err, config.filters.maxErrorChars)}`);
+    }
+    await sleep(config.pollMs);
+  }
+}
+
+export function startBridge(config = loadConfig()) {
+  ACTIVE = config;
+  AUTH = null;
+  if (!existsSync(config.passwordFile)) {
+    throw new Error('password file not found (set AGENT_DECK_BRIDGE_PASSWORD_FILE)');
+  }
+  mkdirSync(config.dir, { recursive: true });
+  console.log(`Agent Deck queue runner (lanes: ${LANE_LIST.map((l) => l.name).join(', ')}) ready (Ctrl+C to stop)...`);
+  return Promise.all(LANE_LIST.map((lane) => laneLoop(lane, config)));
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const config = loadConfig();
+  startBridge(config).catch((err) => {
+    console.error(`queue-runner failed: ${short(err, config.filters.maxErrorChars)}`);
+    process.exitCode = 1;
+  });
+}
