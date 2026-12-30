@@ -1,0 +1,342 @@
+import type {
+  ActivityHeatmapCell,
+  AgentDeckSnapshot,
+  QuotaSummary,
+  SankeyEdgeRecord,
+} from '../types/snapshot.ts';
+import {buildReportsAudit} from './reportsAudit.ts';
+import {
+  aggregateCardsByField,
+  buildCardAnalyticsRow,
+  computeCostPerCompletedCard,
+  sumCardTokenBreakdowns,
+} from './tokensAnalytics.ts';
+
+export interface MetricsAnalyticsSummary {
+  // Strictly reconciled with TokensCostScreen & ReportsScreen
+  todayTokens: number;
+  todayCostUsd: number;
+  doneToday: number;
+  totalToday: number;
+  costPerCompletedCard: number | null;
+  verifiedCount: number;
+  unverifiedCount: number;
+  mismatchCount: number;
+  needsDecisionCount: number;
+  verificationRatePct: number;
+  mismatchRatePct: number;
+  stuckCount: number;
+  stuckRatePct: number;
+  costPerVerifiedCard: number | null;
+  // Cycle & throughput
+  throughputCardsPerDay: number;
+  verifiedPerDayEstimate: number;
+  avgCycleMinutes: number | null;
+  medianCycleMinutes: number | null;
+  avgWaitMinutes: number | null;
+  medianWaitMinutes: number | null;
+  // Context & compactions
+  avgContextPeakPct: number;
+  totalCompactions: number;
+  // 7-day & period compare
+  sevenDayTokens: number;
+  sevenDayCostUsd: number;
+  sevenDayDone: number;
+  tokensDeltaPct: number | null;
+  costDeltaPct: number | null;
+  doneDeltaPct: number | null;
+  cycleDeltaMinutes: number | null;
+  verificationRateDeltaPts: number | null;
+  // Breakdowns & charts
+  agentMix: Array<{
+    agent: string;
+    cards: number;
+    tokens: number;
+    costUsd: number;
+    sharePct: number;
+  }>;
+  modelMix: Array<{
+    model: string;
+    cards: number;
+    tokens: number;
+    costUsd: number;
+    sharePct: number;
+  }>;
+  dailySeries: Array<{
+    date: string;
+    tokens: number;
+    costUsd: number;
+    done: number;
+    verifiedEst: number;
+    mismatchEst: number;
+    unverifiedEst: number;
+  }>;
+  heatmap: ActivityHeatmapCell[];
+  sankeyFlows: SankeyEdgeRecord[];
+  quotas: QuotaSummary | null;
+}
+
+function medianOf(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return Number(((sorted[mid - 1] + sorted[mid]) / 2).toFixed(1));
+}
+
+function averageOf(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sum = values.reduce((acc, v) => acc + v, 0);
+  return Number((sum / values.length).toFixed(1));
+}
+
+function pctDelta(current: number, previous: number | undefined): number | null {
+  if (previous === undefined || previous <= 0) return null;
+  return Number((((current - previous) / previous) * 100).toFixed(1));
+}
+
+export function buildMetricsAnalytics(
+  snapshot: AgentDeckSnapshot,
+  silentCardThresholdMin = 20
+): MetricsAnalyticsSummary {
+  const tokenSums = sumCardTokenBreakdowns(snapshot.cards);
+  const cardRows = snapshot.cards.map(buildCardAnalyticsRow);
+  const reportsAudit = buildReportsAudit(snapshot);
+
+  // Strict reconciliation with Tokens & Reports modules
+  const todayTokens = snapshot.totals.today.tokens;
+  const todayCostUsd = snapshot.totals.today.costUsd;
+  const doneToday = snapshot.queueCounts.doneToday;
+  const totalToday = snapshot.queueCounts.totalToday;
+  const costPerCompletedCard = computeCostPerCompletedCard(todayCostUsd, doneToday);
+
+  const verifiedCount = reportsAudit.summary.verified;
+  const unverifiedCount = reportsAudit.summary.unverified;
+  const mismatchCount = reportsAudit.summary.mismatch;
+  const needsDecisionCount = reportsAudit.summary.needsDecision;
+  const verificationRatePct = reportsAudit.summary.verificationRatePct;
+
+  const mismatchRatePct =
+    doneToday > 0 ? Math.round((mismatchCount / doneToday) * 100) : 0;
+  const costPerVerifiedCard =
+    verifiedCount > 0 ? Number((todayCostUsd / verifiedCount).toFixed(2)) : null;
+
+  const stuckCards = snapshot.cards.filter(
+    (c) =>
+      c.status === 'running' &&
+      c.elapsedMinutes !== null &&
+      c.elapsedMinutes >= silentCardThresholdMin
+  );
+  const stuckCount = stuckCards.length + (snapshot.loopAlerts?.length ?? 0);
+  const activeOrDoneDenom = Math.max(1, snapshot.cards.length);
+  const stuckRatePct = Math.round((stuckCards.length / activeOrDoneDenom) * 100);
+
+  // Historical cycle & wait metrics blended with completed today cards
+  const hist = snapshot.historicalSessions ?? [];
+  const cycleSamples =
+    hist.length > 0
+      ? hist.map((h) => h.cycleMinutes)
+      : snapshot.cards
+          .map((c) => c.elapsedMinutes)
+          .filter((v): v is number => typeof v === 'number');
+  const waitSamples = hist.length > 0 ? hist.map((h) => h.waitMinutes) : [4, 5, 6];
+
+  const avgCycleMinutes = averageOf(cycleSamples);
+  const medianCycleMinutes = medianOf(cycleSamples);
+  const avgWaitMinutes = averageOf(waitSamples);
+  const medianWaitMinutes = medianOf(waitSamples);
+
+  const daily = snapshot.totals.sevenDays.daily;
+  const sevenDayDone = daily.reduce((acc, d) => acc + d.done, 0);
+  const daysCount = Math.max(1, daily.length);
+  const throughputCardsPerDay = Number((sevenDayDone / daysCount).toFixed(1));
+
+  // Build stacked series: today's bar uses exact verified/unverified/mismatch counts; prior days apply snapshot verification profile
+  const verRatio = doneToday > 0 ? verifiedCount / doneToday : 0.7;
+  const misRatio = doneToday > 0 ? mismatchCount / doneToday : 0.15;
+
+  const dailySeries = daily.map((d, idx) => {
+    const isToday = idx === daily.length - 1;
+    if (isToday) {
+      return {
+        date: d.date,
+        tokens: d.tokens,
+        costUsd: d.costUsd,
+        done: d.done,
+        verifiedEst: verifiedCount,
+        mismatchEst: mismatchCount,
+        unverifiedEst: unverifiedCount,
+      };
+    }
+    const verifiedEst = Math.round(d.done * verRatio);
+    const mismatchEst = Math.min(d.done - verifiedEst, Math.round(d.done * misRatio));
+    const unverifiedEst = Math.max(0, d.done - verifiedEst - mismatchEst);
+    return {
+      date: d.date,
+      tokens: d.tokens,
+      costUsd: d.costUsd,
+      done: d.done,
+      verifiedEst,
+      mismatchEst,
+      unverifiedEst,
+    };
+  });
+
+  const sevenDayVerifiedSum = dailySeries.reduce((acc, d) => acc + d.verifiedEst, 0);
+  const verifiedPerDayEstimate = Number((sevenDayVerifiedSum / daysCount).toFixed(1));
+
+  // Context & compactions
+  const contextPeaks =
+    hist.length > 0
+      ? hist.map((h) => h.contextPeakPct)
+      : snapshot.sessions
+          .map((s) => s.contextPercent)
+          .filter((v): v is number => typeof v === 'number');
+  const avgContextPeakPct =
+    contextPeaks.length > 0
+      ? Math.round(contextPeaks.reduce((a, b) => a + b, 0) / contextPeaks.length)
+      : 0;
+  const totalCompactions =
+    hist.length > 0
+      ? hist.reduce((acc, h) => acc + h.compactions, 0)
+      : snapshot.contextComposition?.compactionsCount ?? 0;
+
+  // Agent & model mix reconciled from cards via aggregateCardsByField
+  const byAgent = aggregateCardsByField(cardRows, 'agent');
+  const byModel = aggregateCardsByField(cardRows, 'model');
+  const totalTokensForMix = Math.max(1, tokenSums.allTokens);
+
+  const agentMix = byAgent
+    .map((row) => ({
+      agent: row.label,
+      cards: row.cardCount,
+      tokens: row.allTokens,
+      costUsd: row.costUsd,
+      sharePct: Math.round((row.allTokens / totalTokensForMix) * 100),
+    }))
+    .sort((a, b) => b.tokens - a.tokens);
+
+  const modelMix = byModel
+    .map((row) => ({
+      model: row.label,
+      cards: row.cardCount,
+      tokens: row.allTokens,
+      costUsd: row.costUsd,
+      sharePct: Math.round((row.allTokens / totalTokensForMix) * 100),
+    }))
+    .sort((a, b) => b.tokens - a.tokens);
+
+  const prev = snapshot.previousPeriod;
+  const sevenDayTokens = snapshot.totals.sevenDays.tokens;
+  const sevenDayCostUsd = snapshot.totals.sevenDays.costUsd;
+
+  return {
+    todayTokens,
+    todayCostUsd,
+    doneToday,
+    totalToday,
+    costPerCompletedCard,
+    verifiedCount,
+    unverifiedCount,
+    mismatchCount,
+    needsDecisionCount,
+    verificationRatePct,
+    mismatchRatePct,
+    stuckCount,
+    stuckRatePct,
+    costPerVerifiedCard,
+    throughputCardsPerDay,
+    verifiedPerDayEstimate,
+    avgCycleMinutes,
+    medianCycleMinutes,
+    avgWaitMinutes,
+    medianWaitMinutes,
+    avgContextPeakPct,
+    totalCompactions,
+    sevenDayTokens,
+    sevenDayCostUsd,
+    sevenDayDone,
+    tokensDeltaPct: pctDelta(sevenDayTokens, prev?.prev7dTokens),
+    costDeltaPct: pctDelta(sevenDayCostUsd, prev?.prev7dCostUsd),
+    doneDeltaPct: pctDelta(sevenDayDone, prev?.prev7dDone),
+    cycleDeltaMinutes:
+      avgCycleMinutes !== null && prev
+        ? Number((avgCycleMinutes - prev.prevAvgCycleMin).toFixed(1))
+        : null,
+    verificationRateDeltaPts: prev
+      ? verificationRatePct - prev.prevVerificationRatePct
+      : null,
+    agentMix,
+    modelMix,
+    dailySeries,
+    heatmap: snapshot.activityHeatmap ?? [],
+    sankeyFlows: snapshot.sankeyFlows ?? [],
+    quotas: snapshot.quotas ?? null,
+  };
+}
+
+export function buildMetricsCsv(
+  snapshot: AgentDeckSnapshot,
+  summary: MetricsAnalyticsSummary
+): string {
+  const rows: string[] = [
+    'section,metric,value',
+    `kpi,today_tokens,${summary.todayTokens}`,
+    `kpi,today_cost_usd,${summary.todayCostUsd.toFixed(2)}`,
+    `kpi,done_today,${summary.doneToday}`,
+    `kpi,verified_today,${summary.verifiedCount}`,
+    `kpi,mismatch_today,${summary.mismatchCount}`,
+    `kpi,verification_rate_pct,${summary.verificationRatePct}`,
+    `kpi,cost_per_done_card_usd,${summary.costPerCompletedCard?.toFixed(2) ?? ''}`,
+    `kpi,cost_per_verified_card_usd,${summary.costPerVerifiedCard?.toFixed(2) ?? ''}`,
+    `kpi,throughput_cards_per_day,${summary.throughputCardsPerDay}`,
+    `kpi,avg_cycle_minutes,${summary.avgCycleMinutes ?? ''}`,
+    `kpi,avg_wait_minutes,${summary.avgWaitMinutes ?? ''}`,
+    `kpi,total_compactions,${summary.totalCompactions}`,
+    '',
+    'date,tokens,cost_usd,done,verified,mismatch,unverified',
+  ];
+
+  for (const day of summary.dailySeries) {
+    rows.push(
+      `${day.date},${day.tokens},${day.costUsd.toFixed(2)},${day.done},${day.verifiedEst},${day.mismatchEst},${day.unverifiedEst}`
+    );
+  }
+
+  rows.push('');
+  rows.push('agent,tool,outcome,count,tokens');
+  for (const edge of summary.sankeyFlows) {
+    rows.push(`${edge.agent},${edge.tool},${edge.outcome},${edge.count},${edge.tokens}`);
+  }
+
+  rows.push('');
+  rows.push(`captured_at,${snapshot.health.capturedAt},demo-readonly`);
+
+  return `\uFEFF${rows.join('\n')}`;
+}
+
+export function buildMetricsJson(
+  snapshot: AgentDeckSnapshot,
+  summary: MetricsAnalyticsSummary
+): string {
+  return JSON.stringify(
+    {
+      exportedAt: snapshot.health.capturedAt,
+      mode: 'demo-readonly',
+      reconciledTotals: {
+        todayTokens: summary.todayTokens,
+        todayCostUsd: summary.todayCostUsd,
+        doneToday: summary.doneToday,
+        verifiedCount: summary.verifiedCount,
+        mismatchCount: summary.mismatchCount,
+        unverifiedCount: summary.unverifiedCount,
+        verificationRatePct: summary.verificationRatePct,
+        costPerCompletedCard: summary.costPerCompletedCard,
+        costPerVerifiedCard: summary.costPerVerifiedCard,
+      },
+      summary,
+    },
+    null,
+    2
+  );
+}

@@ -1,0 +1,640 @@
+import {useEffect, useMemo, useState} from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  GitBranch,
+  GitCommit,
+  GitPullRequest,
+  History,
+  Pause,
+  Play,
+  ShieldCheck,
+  SkipBack,
+  SkipForward,
+  Wrench,
+  XCircle,
+} from 'lucide-react';
+import type {Locale, TranslationDict} from '../i18n/translations.ts';
+import type {AgentDeckSnapshot, ConfigHealthCheck, HistoricalSessionRecord} from '../types/snapshot.ts';
+import {
+  getReplayStepState,
+  summarizeConfigHealth,
+  toggleCompareSessionSelection,
+} from '../lib/historyCompare.ts';
+import {formatInteger, formatUsd} from '../lib/format.ts';
+import {GlassCard, StatusCapsule} from '../components/GlassPrimitives.tsx';
+
+interface HistoryOpsScreenProps {
+  snapshot: AgentDeckSnapshot;
+  locale: Locale;
+  reducedMotion: boolean;
+  t: TranslationDict;
+}
+
+export function HistoryOpsScreen({
+  snapshot,
+  locale,
+  reducedMotion,
+  t,
+}: HistoryOpsScreenProps) {
+  const isRtl = locale === 'he';
+  const numLocale = isRtl ? 'he-IL' : 'en-US';
+  const sessions = snapshot.historicalSessions ?? [];
+  const configChecks = snapshot.configHealth ?? [];
+  const changes = snapshot.gitChanges ?? null;
+
+  const [selectedSessionId, setSelectedSessionId] = useState<string>(
+    () => sessions[0]?.id ?? ''
+  );
+  const [stepIndex, setStepIndex] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [compareIds, setCompareIds] = useState<string[]>(() =>
+    sessions.slice(0, 2).map((s) => s.id)
+  );
+
+  const activeSession: HistoricalSessionRecord | null = useMemo(
+    () => sessions.find((s) => s.id === selectedSessionId) ?? sessions[0] ?? null,
+    [sessions, selectedSessionId]
+  );
+
+  const replayState = useMemo(() => {
+    if (!activeSession) {
+      return {clampedIndex: 0, currentEvent: null, visibleEvents: [], progressPct: 0};
+    }
+    return getReplayStepState(activeSession, stepIndex);
+  }, [activeSession, stepIndex]);
+
+  useEffect(() => {
+    if (!isPlaying || !activeSession || reducedMotion) return;
+    const maxIdx = Math.max(0, activeSession.replayEvents.length - 1);
+    if (replayState.clampedIndex >= maxIdx) {
+      setIsPlaying(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setStepIndex((prev) => {
+        const next = prev + 1;
+        if (next >= maxIdx) {
+          setIsPlaying(false);
+          return maxIdx;
+        }
+        return next;
+      });
+    }, 1400);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, activeSession, replayState.clampedIndex, reducedMotion]);
+
+  const compareSessions = useMemo(
+    () =>
+      compareIds
+        .map((id) => sessions.find((s) => s.id === id))
+        .filter((s): s is HistoricalSessionRecord => Boolean(s)),
+    [compareIds, sessions]
+  );
+
+  const healthSummary = useMemo(
+    () => summarizeConfigHealth(configChecks),
+    [configChecks]
+  );
+
+  const configLabelMap: Record<ConfigHealthCheck['id'], string> = {
+    hooks: t.configCheckHooks,
+    settings: t.configCheckSettings,
+    skills: t.configCheckSkills,
+    mcp: t.configCheckMcp,
+    'model-server': t.configCheckModelServer,
+  };
+
+  const renderOutcomeCapsule = (outcome: HistoricalSessionRecord['outcome']) => {
+    const tone =
+      outcome === 'verified'
+        ? 'verified'
+        : outcome === 'mismatch'
+          ? 'unverified'
+          : outcome === 'error'
+            ? 'error'
+            : outcome === 'running'
+              ? 'running'
+              : 'parked';
+    const label =
+      outcome === 'verified'
+        ? t.verifiedDone
+        : outcome === 'mismatch'
+          ? t.reportsSummaryMismatch
+          : outcome === 'error'
+            ? t.sessionStatusError
+            : outcome === 'running'
+              ? t.statusRunning
+              : t.unverifiedDone;
+    return <StatusCapsule tone={tone} label={label} />;
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Header */}
+      <GlassCard className="p-5 sm:p-6 flex flex-col gap-1">
+        <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <History className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+          <span>{t.historyTitle}</span>
+        </h2>
+        <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
+          {t.historySubtitle}
+        </p>
+      </GlassCard>
+
+      {/* Interactive Replay Timeline + Session Selector */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Session History List with Compare Checkboxes */}
+        <GlassCard className="lg:col-span-5 p-5 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {t.sessionTreeTitle}
+            </h3>
+            <span className="text-xs font-mono text-indigo-800 dark:text-indigo-200">
+              {t.historyCompareMax3Note.replace('{count}', String(compareIds.length))}
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-2.5">
+            {sessions.map((ses) => {
+              const isSelectedForReplay = activeSession?.id === ses.id;
+              const isCheckedCompare = compareIds.includes(ses.id);
+              return (
+                <div
+                  key={ses.id}
+                  className={[
+                    'rounded-xl p-3.5 border transition flex flex-col gap-2',
+                    isSelectedForReplay
+                      ? 'border-indigo-500/60 bg-indigo-500/12'
+                      : 'border-[var(--surface-divider)] hover:bg-indigo-500/6',
+                  ].join(' ')}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSessionId(ses.id);
+                        setStepIndex(0);
+                        setIsPlaying(false);
+                      }}
+                      className="text-start flex-1 min-w-0 focus-visible:outline-2 focus-visible:outline-indigo-600 rounded"
+                    >
+                      <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {ses.title}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
+                        {ses.id} · {ses.project} · {ses.agent}
+                      </div>
+                    </button>
+
+                    <label className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={isCheckedCompare}
+                        onChange={() =>
+                          setCompareIds((prev) => toggleCompareSessionSelection(prev, ses.id, 3))
+                        }
+                        aria-label={`Compare ${ses.id}`}
+                        className="h-4 w-4 accent-indigo-600 rounded"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    {renderOutcomeCapsule(ses.outcome)}
+                    <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                      {ses.durationMinutes} {t.minutesUnit} · {formatUsd(ses.costUsd)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </GlassCard>
+
+        {/* Interactive Replay Timeline Scrubber */}
+        <GlassCard className="lg:col-span-7 p-5 flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {t.historyReplayTitle}
+              </h3>
+              {activeSession && (
+                <p className="text-xs font-mono text-slate-600 dark:text-slate-300">
+                  {activeSession.title} ({activeSession.id})
+                </p>
+              )}
+            </div>
+            {activeSession && renderOutcomeCapsule(activeSession.outcome)}
+          </div>
+
+          {activeSession && activeSession.replayEvents.length > 0 && (
+            <>
+              {/* Playback Controls */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaying(false);
+                    setStepIndex((i) => Math.max(0, i - 1));
+                  }}
+                  disabled={replayState.clampedIndex <= 0}
+                  aria-label={t.historyStepPrev}
+                  className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl text-xs font-medium border border-[var(--glass-rim-subtle)] disabled:opacity-40 hover:bg-indigo-500/10"
+                >
+                  <SkipBack className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                  <span>{t.historyStepPrev}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (
+                      !isPlaying &&
+                      replayState.clampedIndex >= activeSession.replayEvents.length - 1
+                    ) {
+                      setStepIndex(0);
+                    }
+                    setIsPlaying((p) => !p);
+                  }}
+                  disabled={reducedMotion && !isPlaying}
+                  className="min-h-[44px] px-4 inline-flex items-center gap-1.5 rounded-xl text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-45"
+                >
+                  {isPlaying ? (
+                    <>
+                      <Pause className="h-4 w-4" aria-hidden="true" />
+                      <span>{t.historyPauseReplay}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <span>{t.historyPlayReplay}</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaying(false);
+                    setStepIndex((i) =>
+                      Math.min(activeSession.replayEvents.length - 1, i + 1)
+                    );
+                  }}
+                  disabled={
+                    replayState.clampedIndex >= activeSession.replayEvents.length - 1
+                  }
+                  aria-label={t.historyStepNext}
+                  className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl text-xs font-medium border border-[var(--glass-rim-subtle)] disabled:opacity-40 hover:bg-indigo-500/10"
+                >
+                  <span>{t.historyStepNext}</span>
+                  <SkipForward className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                </button>
+              </div>
+
+              {/* Scrubber Range */}
+              <div className="flex flex-col gap-1.5">
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0, activeSession.replayEvents.length - 1)}
+                  step={1}
+                  value={replayState.clampedIndex}
+                  onChange={(e) => {
+                    setIsPlaying(false);
+                    setStepIndex(Number(e.target.value));
+                  }}
+                  aria-label={t.historyReplayTitle}
+                  className="w-full accent-indigo-600 cursor-pointer"
+                />
+                {replayState.currentEvent && (
+                  <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                    <span>
+                      +{replayState.currentEvent.offsetMin} {t.minutesUnit} (
+                      {replayState.currentEvent.time})
+                    </span>
+                    <span className="text-center">
+                      {t.contextPercent}: {replayState.currentEvent.contextPct}%
+                    </span>
+                    <span className="text-end">
+                      {formatInteger(replayState.currentEvent.tokensCumulative, numLocale)}{' '}
+                      {t.tokensUnit}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Stepped Event Timeline */}
+              <ol className="flex flex-col gap-2 pt-2 border-t border-[var(--surface-divider)]">
+                {activeSession.replayEvents.map((ev, idx) => {
+                  const reached = idx <= replayState.clampedIndex;
+                  const isCurrent = idx === replayState.clampedIndex;
+                  return (
+                    <li
+                      key={`${ev.time}-${idx}`}
+                      className={[
+                        'rounded-xl p-3 border text-xs transition flex items-start justify-between gap-3',
+                        isCurrent
+                          ? 'border-indigo-500/60 bg-indigo-500/14 text-slate-950 dark:text-white'
+                          : reached
+                            ? 'border-[var(--surface-divider)] bg-white/40 dark:bg-slate-900/30 text-slate-800 dark:text-slate-100'
+                            : 'border-[var(--surface-divider)] opacity-45',
+                      ].join(' ')}
+                    >
+                      <div className="flex flex-col gap-0.5 min-w-0">
+                        <div className="flex items-center gap-2 font-mono">
+                          <span className="font-bold">{ev.time}</span>
+                          {ev.tool && (
+                            <span className="px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-800 dark:text-indigo-200 text-[11px]">
+                              {ev.tool}
+                            </span>
+                          )}
+                        </div>
+                        <span className="leading-5">
+                          {isRtl ? ev.labelHe : ev.labelEn}
+                        </span>
+                      </div>
+                      <span className="font-mono tabular-nums shrink-0 text-[11px]">
+                        {ev.contextPct}%
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          )}
+        </GlassCard>
+      </div>
+
+      {/* Compare Up to 3 Sessions */}
+      <GlassCard className="p-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {t.historyCompareTitle}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {t.historyCompareSubtitle}
+            </p>
+          </div>
+          {compareIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCompareIds([])}
+              className="min-h-[40px] px-3 rounded-xl text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10"
+            >
+              {t.historyCompareClear}
+            </button>
+          )}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs border-collapse tabular-nums">
+            <thead>
+              <tr className="border-b border-[var(--surface-divider)] text-slate-600 dark:text-slate-300">
+                <th className="py-2 text-start font-medium">{t.historyMetricCol}</th>
+                {compareSessions.map((ses) => (
+                  <th key={ses.id} className="py-2 text-start font-mono font-bold text-slate-900 dark:text-white">
+                    {ses.id} ({ses.agent})
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                {
+                  label: t.historyDurationCol,
+                  render: (s: HistoricalSessionRecord) => `${s.durationMinutes} ${t.minutesUnit}`,
+                },
+                {
+                  label: t.historyWaitCol,
+                  render: (s: HistoricalSessionRecord) => `${s.waitMinutes} ${t.minutesUnit}`,
+                },
+                {
+                  label: t.totalTokens,
+                  render: (s: HistoricalSessionRecord) => formatInteger(s.tokensTotal, numLocale),
+                },
+                {
+                  label: t.totalCost,
+                  render: (s: HistoricalSessionRecord) => formatUsd(s.costUsd),
+                },
+                {
+                  label: t.metricContextPeak,
+                  render: (s: HistoricalSessionRecord) => `${s.contextPeakPct}%`,
+                },
+                {
+                  label: t.historyCompactionsCol,
+                  render: (s: HistoricalSessionRecord) => String(s.compactions),
+                },
+                {
+                  label: t.historyToolCallsCol,
+                  render: (s: HistoricalSessionRecord) => String(s.toolCallsCount),
+                },
+                {
+                  label: t.historyOutcomeCol,
+                  render: (s: HistoricalSessionRecord) => s.outcome,
+                },
+              ].map((row) => (
+                <tr key={row.label} className="border-b border-[var(--surface-divider)]/60">
+                  <td className="py-2 font-medium text-slate-700 dark:text-slate-200">
+                    {row.label}
+                  </td>
+                  {compareSessions.map((ses) => (
+                    <td key={ses.id} className="py-2 font-mono text-slate-900 dark:text-white">
+                      {row.render(ses)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </GlassCard>
+
+      {/* Changes View + Config Health Panel */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Changes View */}
+        {changes && (
+          <GlassCard className="lg:col-span-6 p-5 flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <GitPullRequest className="h-5 w-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                <span>{t.changesViewTitle}</span>
+              </h3>
+              {changes.prNumber && (
+                <StatusCapsule tone="running" label={`PR ${changes.prNumber}`} />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl p-3 border border-[var(--surface-divider)] flex items-center justify-between gap-2">
+                <span className="text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                  <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.changesBranchLabel}</span>
+                </span>
+                <span className="font-mono font-bold text-slate-900 dark:text-white truncate">
+                  {changes.branch}
+                </span>
+              </div>
+              <div className="rounded-xl p-3 border border-[var(--surface-divider)] flex items-center justify-between gap-2">
+                <span className="text-slate-600 dark:text-slate-300">
+                  {t.changesUncommittedLabel}
+                </span>
+                <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                  {changes.uncommittedFiles} (+{changes.addedLines} / -{changes.deletedLines})
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                {t.changesCommitsTitle}
+              </h4>
+              <ul className="flex flex-col gap-1.5">
+                {changes.recentCommits.map((cm) => (
+                  <li
+                    key={cm.hash}
+                    className="rounded-lg p-2.5 border border-[var(--surface-divider)] flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <GitCommit className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+                      <span className="font-mono text-indigo-700 dark:text-indigo-300 shrink-0">
+                        {cm.hash}
+                      </span>
+                      <span className="truncate text-slate-900 dark:text-white">{cm.message}</span>
+                    </div>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                      {cm.time}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-2 border-t border-[var(--surface-divider)]">
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                {t.changesCiTitle}
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {changes.ciChecks.map((ck) => {
+                  const statusLabel =
+                    ck.status === 'pass'
+                      ? t.ciStatusPass
+                      : ck.status === 'warn'
+                        ? t.ciStatusWarn
+                        : ck.status === 'fail'
+                          ? t.ciStatusFail
+                          : t.ciStatusPending;
+                  const tone =
+                    ck.status === 'pass'
+                      ? 'verified'
+                      : ck.status === 'warn'
+                        ? 'unverified'
+                        : ck.status === 'fail'
+                          ? 'error'
+                          : 'running';
+                  return (
+                    <div
+                      key={ck.name}
+                      className="rounded-xl p-2.5 border border-[var(--surface-divider)] flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-mono truncate text-slate-900 dark:text-white">
+                        {ck.name}
+                      </span>
+                      <StatusCapsule tone={tone} label={statusLabel} />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </GlassCard>
+        )}
+
+        {/* Config Health Panel */}
+        <GlassCard className="lg:col-span-6 p-5 flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Wrench className="h-5 w-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                <span>{t.configHealthTitle}</span>
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {t.configHealthSubtitle}
+              </p>
+            </div>
+            <StatusCapsule
+              tone={
+                healthSummary.overallStatus === 'pass'
+                  ? 'verified'
+                  : healthSummary.overallStatus === 'warn'
+                    ? 'unverified'
+                    : 'error'
+              }
+              label={`${healthSummary.passCount}/${healthSummary.total} ${t.configStatusPass}`}
+            />
+          </div>
+
+          <div className="flex flex-col gap-2.5">
+            {configChecks.map((check) => {
+              const label = configLabelMap[check.id];
+              const statusLabel =
+                check.status === 'pass'
+                  ? t.configStatusPass
+                  : check.status === 'warn'
+                    ? t.configStatusWarn
+                    : t.configStatusFail;
+              const Icon =
+                check.status === 'pass'
+                  ? CheckCircle2
+                  : check.status === 'warn'
+                    ? AlertTriangle
+                    : XCircle;
+              const toneColor =
+                check.status === 'pass'
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : check.status === 'warn'
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-red-700 dark:text-red-300';
+
+              return (
+                <div
+                  key={check.id}
+                  className="rounded-xl p-3.5 border border-[var(--surface-divider)] flex flex-col gap-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                      <span>{label}</span>
+                    </span>
+                    <div className="flex items-center gap-2 font-mono">
+                      {check.latencyMs !== null && (
+                        <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                          <Clock className="h-3 w-3" aria-hidden="true" />
+                          {check.latencyMs}ms
+                        </span>
+                      )}
+                      <span className={`inline-flex items-center gap-1 font-bold ${toneColor}`}>
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{statusLabel}</span>
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-xs leading-5 text-slate-700 dark:text-slate-200">
+                    {isRtl ? check.detailHe : check.detailEn}
+                  </p>
+                  {check.status !== 'pass' && (
+                    <p className="text-[11px] leading-4 text-amber-900 dark:text-amber-200">
+                      <strong>{t.configRemediationLabel}:</strong>{' '}
+                      {isRtl ? check.remediationHe : check.remediationEn}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </GlassCard>
+      </div>
+    </div>
+  );
+}

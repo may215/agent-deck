@@ -1,0 +1,593 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-sans: 'Heebo', 'Assistant', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-heading: 'Heebo', 'Assistant', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-scale: 1;
+  --accent-primary: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.14);
+
+  /* Light Theme — iOS 26 Liquid Glass Indigo-to-White */
+  --canvas-bg: linear-gradient(155deg, #e7ecff 0%, #f5f7ff 46%, #ffffff 100%);
+  --aurora-indigo: rgba(99, 102, 241, 0.22);
+  --aurora-violet: rgba(139, 92, 246, 0.16);
+  --aurora-cyan: rgba(6, 182, 212, 0.14);
+
+  --glass-chrome-bg: rgba(255, 255, 255, 0.72);
+  --glass-card-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.84) 0%,
+    rgba(255, 255, 255, 0.72) 55%,
+    rgba(248, 250, 255, 0.80) 100%
+  );
+  --glass-capsule-bg: rgba(255, 255, 255, 0.74);
+  --glass-drawer-bg: rgba(255, 255, 255, 0.88);
+  --glass-scrim: rgba(15, 23, 42, 0.26);
+
+  --glass-rim: rgba(255, 255, 255, 0.78);
+  --glass-rim-subtle: rgba(99, 102, 241, 0.18);
+  --glass-inner-top: rgba(255, 255, 255, 0.96);
+
+  --glass-shadow-card:
+    0 1px 2px rgba(49, 46, 129, 0.05),
+    0 10px 28px -8px rgba(79, 70, 229, 0.12),
+    0 24px 48px -20px rgba(49, 46, 129, 0.08);
+  --glass-shadow-chrome:
+    0 2px 6px rgba(49, 46, 129, 0.06),
+    0 14px 36px -10px rgba(79, 70, 229, 0.16);
+  --glass-shadow-drawer:
+    0 24px 64px -12px rgba(30, 27, 75, 0.22);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+
+  --surface-divider: rgba(79, 70, 229, 0.10);
+  --focus-ring: #4f46e5;
+  --specular-color: rgba(255, 255, 255, 0.55);
+
+  --spring-ease: cubic-bezier(0.22, 1.2, 0.36, 1);
+  --settle-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark {
+  /* Dark Theme — Deep Indigo Liquid Glass */
+  --canvas-bg: linear-gradient(155deg, #070919 0%, #0d1230 50%, #141942 100%);
+  --aurora-indigo: rgba(99, 102, 241, 0.26);
+  --aurora-violet: rgba(139, 92, 246, 0.20);
+  --aurora-cyan: rgba(34, 211, 238, 0.14);
+
+  --glass-chrome-bg: rgba(19, 24, 58, 0.72);
+  --glass-card-bg: linear-gradient(
+    180deg,
+    rgba(30, 37, 82, 0.72) 0%,
+    rgba(20, 25, 58, 0.68) 55%,
+    rgba(16, 20, 48, 0.78) 100%
+  );
+  --glass-capsule-bg: rgba(30, 37, 82, 0.74);
+  --glass-drawer-bg: rgba(17, 22, 52, 0.90);
+  --glass-scrim: rgba(3, 6, 18, 0.58);
+
+  --glass-rim: rgba(199, 210, 254, 0.26);
+  --glass-rim-subtle: rgba(129, 140, 248, 0.22);
+  --glass-inner-top: rgba(224, 231, 255, 0.22);
+
+  --glass-shadow-card:
+    0 1px 2px rgba(2, 6, 23, 0.45),
+    0 12px 32px -10px rgba(7, 10, 35, 0.65),
+    0 24px 48px -20px rgba(67, 56, 202, 0.18);
+  --glass-shadow-chrome:
+    0 4px 12px rgba(2, 6, 23, 0.5),
+    0 18px 40px -12px rgba(15, 23, 62, 0.72);
+  --glass-shadow-drawer:
+    0 28px 72px -12px rgba(2, 4, 16, 0.75);
+
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --surface-divider: rgba(165, 180, 252, 0.14);
+  --focus-ring: #818cf8;
+  --specular-color: rgba(199, 210, 254, 0.16);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-size: calc(16px * var(--font-scale, 1));
+    background: var(--canvas-bg);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-heading, var(--font-sans));
+  }
+
+  body {
+    min-block-size: 100vh;
+    background: var(--canvas-bg);
+    color: var(--text-primary);
+    overflow-x: hidden;
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+}
+
+/* Slow ambient aurora backdrop behind glass panels */
+@keyframes auroraDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(24px, -16px, 0) scale(1.06);
+  }
+}
+
+@keyframes runningBreath {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      0 0 0 1px rgba(79, 70, 229, 0.28),
+      0 0 24px -4px rgba(79, 70, 229, 0.28),
+      var(--glass-shadow-card);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      0 0 0 2px rgba(99, 102, 241, 0.44),
+      0 0 36px 0px rgba(79, 70, 229, 0.40),
+      var(--glass-shadow-card);
+  }
+}
+
+@keyframes liquidSheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes springIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.aurora-blob {
+  animation: auroraDrift 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+.aurora-blob-alt {
+  animation: auroraDrift 28s ease-in-out infinite reverse;
+  will-change: transform;
+}
+
+/* Floating detached chrome (sidebar & top bar) */
+.liquid-glass-chrome {
+  background: var(--glass-chrome-bg);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border: 1px solid var(--glass-rim-subtle);
+  border-block-start-color: var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-inner-top),
+    var(--glass-shadow-chrome);
+}
+
+/* Primary glass card surface (max 14-16px blur, rim refraction, readable neutral center) */
+.liquid-glass-card {
+  position: relative;
+  background: var(--glass-card-bg);
+  backdrop-filter: blur(15px) saturate(160%);
+  -webkit-backdrop-filter: blur(15px) saturate(160%);
+  border: 1px solid var(--glass-rim-subtle);
+  border-block-start-color: var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-inner-top),
+    var(--glass-shadow-card);
+  transition:
+    transform 180ms var(--settle-ease),
+    border-color 180ms var(--settle-ease),
+    box-shadow 180ms var(--settle-ease);
+}
+
+/* Rim-only desktop pointer specular highlight */
+@media (hover: hover) and (pointer: fine) {
+  .liquid-glass-interactive::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      280px circle at var(--mx, 50%) var(--my, 0%),
+      var(--specular-color),
+      transparent 70%
+    );
+    transition: opacity 200ms var(--settle-ease);
+  }
+
+  .liquid-glass-interactive:hover::before {
+    opacity: 1;
+  }
+
+  .liquid-glass-interactive:hover {
+    transform: translateY(-1px);
+  }
+}
+
+.liquid-glass-running {
+  animation: runningBreath 3.6s ease-in-out infinite;
+}
+
+/* Frosted-glass column tray (level 1 depth) */
+.liquid-glass-tray {
+  background: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  border: 1px solid var(--glass-rim-subtle);
+  border-block-start-color: var(--glass-rim);
+  box-shadow: inset 0 1px 0 var(--glass-inner-top);
+}
+
+.dark .liquid-glass-tray {
+  background: rgba(15, 20, 48, 0.46);
+}
+
+/* Parked card: frosted and slightly desaturated while keeping >= 4.5:1 text contrast */
+.liquid-glass-parked {
+  filter: saturate(0.65);
+  background: linear-gradient(
+    180deg,
+    rgba(248, 250, 252, 0.86) 0%,
+    rgba(241, 245, 249, 0.78) 100%
+  );
+}
+
+.dark .liquid-glass-parked {
+  filter: saturate(0.7);
+  background: linear-gradient(
+    180deg,
+    rgba(30, 35, 62, 0.78) 0%,
+    rgba(22, 26, 48, 0.74) 100%
+  );
+}
+
+.liquid-glass-capsule {
+  background: var(--glass-capsule-bg);
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  border: 1px solid var(--glass-rim-subtle);
+  border-block-start-color: var(--glass-rim);
+  box-shadow: inset 0 1px 0 var(--glass-inner-top);
+}
+
+.liquid-glass-drawer {
+  background: var(--glass-drawer-bg);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--glass-rim-subtle);
+  border-block-start-color: var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-inner-top),
+    var(--glass-shadow-drawer);
+  animation: springIn 260ms var(--spring-ease);
+}
+
+/* Liquid fill bar with moving sheen */
+.liquid-fill-track {
+  position: relative;
+  overflow: hidden;
+  background: rgba(79, 70, 229, 0.10);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.dark .liquid-fill-track {
+  background: rgba(129, 140, 248, 0.14);
+  box-shadow: inset 0 1px 2px rgba(2, 6, 23, 0.35);
+}
+
+.liquid-fill-bar {
+  position: relative;
+  overflow: hidden;
+  transition: transform 320ms var(--settle-ease);
+}
+
+.liquid-fill-bar::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  animation: liquidSheen 2.8s ease-in-out infinite;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+[data-tabular-nums="false"] .tabular-nums {
+  font-variant-numeric: normal;
+}
+
+/* Stop live motion when data is stale */
+[data-stale="true"] .liquid-glass-running,
+[data-stale="true"] .liquid-fill-bar::after,
+[data-stale="true"] .live-indicator-pulse {
+  animation: none !important;
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .aurora-blob,
+  .aurora-blob-alt,
+  .liquid-glass-running,
+  .liquid-fill-bar::after,
+  .live-indicator-pulse,
+  .liquid-glass-drawer {
+    animation: none !important;
+  }
+
+  .liquid-glass-card,
+  .liquid-glass-interactive::before {
+    transition: none !important;
+  }
+}
+
+/* Respect reduced transparency or adaptive low-quality mode */
+@media (prefers-reduced-transparency: reduce) {
+  .liquid-glass-chrome,
+  .liquid-glass-card,
+  .liquid-glass-tray,
+  .liquid-glass-capsule,
+  .liquid-glass-drawer {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(255, 255, 255, 0.96) !important;
+  }
+
+  .dark .liquid-glass-chrome,
+  .dark .liquid-glass-card,
+  .dark .liquid-glass-tray,
+  .dark .liquid-glass-capsule,
+  .dark .liquid-glass-drawer {
+    background: rgba(18, 23, 52, 0.96) !important;
+  }
+}
+
+[data-glass-quality="reduced"] .liquid-glass-chrome,
+[data-glass-quality="reduced"] .liquid-glass-card,
+[data-glass-quality="reduced"] .liquid-glass-tray,
+[data-glass-quality="reduced"] .liquid-glass-capsule,
+[data-glass-quality="reduced"] .liquid-glass-drawer {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.dark[data-glass-quality="reduced"] .liquid-glass-chrome,
+.dark[data-glass-quality="reduced"] .liquid-glass-card,
+.dark[data-glass-quality="reduced"] .liquid-glass-tray,
+.dark[data-glass-quality="reduced"] .liquid-glass-capsule,
+.dark[data-glass-quality="reduced"] .liquid-glass-drawer {
+  background: rgba(18, 23, 52, 0.94);
+}
+
+/* --- Animation Layer (v0.4.0) --- */
+@keyframes neuralShimmer {
+  0%, 100% {
+    opacity: 0.42;
+    transform: translate3d(-4%, -2%, 0) scale(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: translate3d(4%, 3%, 0) scale(1.06);
+  }
+}
+
+@keyframes tokenParticle {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18px, 6px, 0) scale(0.75);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(120px, -6px, 0) scale(1.05);
+  }
+}
+
+@keyframes nodeRipple {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+@keyframes flashIndigoGlow {
+  0% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      0 0 0 3px rgba(79, 70, 229, 0.75),
+      0 0 42px 4px rgba(99, 102, 241, 0.55);
+  }
+  100% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      var(--glass-shadow-card);
+  }
+}
+
+@keyframes flashEmeraldSettle {
+  0% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      0 0 0 3px rgba(22, 163, 74, 0.75),
+      0 0 36px 2px rgba(22, 163, 74, 0.42);
+  }
+  100% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      var(--glass-shadow-card);
+  }
+}
+
+@keyframes numberTickSheen {
+  0% {
+    color: #4f46e5;
+    text-shadow: 0 0 14px rgba(99, 102, 241, 0.45);
+  }
+  100% {
+    color: inherit;
+    text-shadow: none;
+  }
+}
+
+.neural-shimmer-layer {
+  background:
+    radial-gradient(circle at 18% 22%, rgba(99, 102, 241, 0.24), transparent 55%),
+    radial-gradient(circle at 82% 76%, rgba(6, 182, 212, 0.18), transparent 52%);
+  animation: neuralShimmer 5.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.dark .neural-shimmer-layer {
+  background:
+    radial-gradient(circle at 18% 22%, rgba(129, 140, 248, 0.28), transparent 55%),
+    radial-gradient(circle at 82% 76%, rgba(34, 211, 238, 0.20), transparent 52%);
+}
+
+.token-stream-particle {
+  animation: tokenParticle 2.2s linear infinite;
+  will-change: transform, opacity;
+}
+
+.node-ripple-ring {
+  animation: nodeRipple 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.card-flash-ignite {
+  animation: flashIndigoGlow 950ms var(--settle-ease);
+}
+
+.card-flash-settle {
+  animation: flashEmeraldSettle 1050ms var(--settle-ease);
+}
+
+.number-tick-sheen {
+  animation: numberTickSheen 680ms var(--settle-ease);
+}
+
+/* Reactive Ambient Aurora based on activity level */
+[data-activity="idle"] .aurora-blob {
+  opacity: 0.55;
+  animation-duration: 30s;
+}
+
+[data-activity="busy"] .aurora-blob {
+  opacity: 0.85;
+  animation-duration: 20s;
+}
+
+[data-activity="high"] .aurora-blob {
+  opacity: 1;
+  animation-duration: 13s;
+}
+
+[data-activity="stale"] .aurora-blob,
+[data-activity="stale"] .aurora-blob-alt {
+  opacity: 0.35;
+  animation-play-state: paused;
+}
+
+@keyframes reportVerifyPulse {
+  0% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      0 0 0 3px rgba(22, 163, 74, 0.78),
+      0 0 36px 4px rgba(16, 185, 129, 0.45);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      0 0 0 2px rgba(22, 163, 74, 0.45),
+      0 0 20px 1px rgba(16, 185, 129, 0.25);
+  }
+  100% {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      var(--glass-shadow-card);
+  }
+}
+
+.report-verify-pulse {
+  animation: reportVerifyPulse 1400ms var(--settle-ease) 2;
+}
+
+/* Pause all animations when tab hidden or data stale */
+[data-animations-paused="true"] .aurora-blob,
+[data-animations-paused="true"] .aurora-blob-alt,
+[data-animations-paused="true"] .liquid-glass-running,
+[data-animations-paused="true"] .liquid-fill-bar::after,
+[data-animations-paused="true"] .live-indicator-pulse,
+[data-animations-paused="true"] .neural-shimmer-layer,
+[data-animations-paused="true"] .token-stream-particle,
+[data-animations-paused="true"] .node-ripple-ring,
+[data-animations-paused="true"] .report-verify-pulse {
+  animation-play-state: paused !important;
+}
+
+/* Downgrade particles/ripples/shimmer first in reduced quality tier */
+[data-glass-quality="reduced"] .token-stream-particle,
+[data-glass-quality="reduced"] .neural-shimmer-layer,
+[data-glass-quality="reduced"] .node-ripple-ring {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neural-shimmer-layer,
+  .token-stream-particle,
+  .node-ripple-ring,
+  .card-flash-ignite,
+  .card-flash-settle,
+  .number-tick-sheen,
+  .report-verify-pulse {
+    animation: none !important;
+    display: none;
+  }
+
+  .number-tick-sheen {
+    display: inline;
+  }
+}

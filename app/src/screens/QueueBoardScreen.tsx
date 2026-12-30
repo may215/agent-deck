@@ -1,0 +1,507 @@
+import React, {useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {
+  AlertTriangle,
+  Clock,
+  Inbox,
+  Lock,
+  PauseCircle,
+  Search,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import type {TranslationDict} from '../i18n/translations.ts';
+import type {AgentDeckSnapshot, CardStatus, DeckCard} from '../types/snapshot.ts';
+import {formatInteger, formatMinutes, formatMissing} from '../lib/format.ts';
+import {computeQueueColumnsView} from '../lib/queueCounts.ts';
+import {
+  GlassCard,
+  LiquidProgressBar,
+  StatusCapsule,
+  TokenStreamPulses,
+  type CapsuleTone,
+} from '../components/GlassPrimitives.tsx';
+
+interface QueueBoardScreenProps {
+  snapshot: AgentDeckSnapshot;
+  animationsPaused: boolean;
+  reducedMotion: boolean;
+  reducedQuality: boolean;
+  onSelectCard: (card: DeckCard) => void;
+  t: TranslationDict;
+}
+
+interface QueueCardButtonProps {
+  card: DeckCard;
+  stale: boolean;
+  animationsPaused: boolean;
+  reducedMotion: boolean;
+  reducedQuality: boolean;
+  flashState?: 'ignite' | 'settle';
+  registerRef: (id: string, el: HTMLButtonElement | null) => void;
+  onSelect: (card: DeckCard) => void;
+  t: TranslationDict;
+}
+
+function QueueCardButton({
+  card,
+  stale,
+  animationsPaused,
+  reducedMotion,
+  reducedQuality,
+  flashState,
+  registerRef,
+  onSelect,
+  t,
+}: QueueCardButtonProps) {
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+
+  const setRefs = (el: HTMLButtonElement | null) => {
+    btnRef.current = el;
+    registerRef(card.id, el);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!btnRef.current) return;
+    const rect = btnRef.current.getBoundingClientRect();
+    btnRef.current.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+    btnRef.current.style.setProperty('--my', `${e.clientY - rect.top}px`);
+  };
+
+  const isRunning = card.status === 'running';
+  const isParked = card.status === 'parked';
+  const isDone = card.status === 'done';
+  const isUnverified = isDone && card.verification?.status === 'unverified';
+  const isVerified = isDone && card.verification?.status === 'verified';
+
+  const getStatusCapsuleMeta = (): {tone: CapsuleTone; label: string} => {
+    if (isRunning) return {tone: 'running', label: t.statusRunning};
+    if (card.status === 'waiting') return {tone: 'waiting', label: t.statusWaiting};
+    if (isParked) return {tone: 'parked', label: t.statusParked};
+    if (isUnverified) return {tone: 'unverified', label: t.unverifiedDone};
+    return {tone: 'verified', label: t.verifiedDone};
+  };
+
+  const capsuleMeta = getStatusCapsuleMeta();
+
+  const activeTokens = card.tokens
+    ? (card.tokens.input ?? 0) + (card.tokens.output ?? 0) + (card.tokens.reasoning ?? 0)
+    : null;
+  const maxTokens = card.budget?.maxTokens ?? null;
+
+  const timingText =
+    card.elapsedMinutes !== null && card.elapsedMinutes !== undefined
+      ? formatMinutes(card.elapsedMinutes, t.minutesUnit)
+      : card.startedAt
+      ? `${t.startedAtLabel}: ${card.startedAt}`
+      : '—';
+
+  return (
+    <button
+      ref={setRefs}
+      type="button"
+      onClick={() => onSelect(card)}
+      onMouseMove={handleMouseMove}
+      className={[
+        'liquid-glass-card liquid-glass-interactive overflow-hidden w-full text-start rounded-xl p-4 flex flex-col gap-3 focus-visible:outline-2 focus-visible:outline-indigo-600 active:scale-[0.99]',
+        isRunning && !stale && !animationsPaused ? 'liquid-glass-running' : '',
+        isParked ? 'liquid-glass-parked' : '',
+        flashState === 'ignite' && !reducedMotion ? 'card-flash-ignite' : '',
+        flashState === 'settle' && !reducedMotion ? 'card-flash-settle' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      {isRunning && !stale && !animationsPaused && (
+        <span aria-hidden="true" className="neural-shimmer-layer absolute inset-0 rounded-xl" />
+      )}
+      {/* Status capsule + timing */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <StatusCapsule
+            tone={capsuleMeta.tone}
+            label={capsuleMeta.label}
+            stale={stale || animationsPaused}
+          />
+          {isRunning && (
+            <TokenStreamPulses
+              active={!stale && !animationsPaused && !reducedMotion && !reducedQuality}
+            />
+          )}
+        </div>
+        <span className="inline-flex items-center gap-1 text-xs leading-4 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{timingText}</span>
+        </span>
+      </div>
+
+      {/* Title & unboxed metadata */}
+      <div className="flex flex-col gap-1 min-w-0">
+        <h3 className="text-sm leading-5 font-bold text-slate-900 dark:text-white break-words">
+          {card.title}
+        </h3>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs leading-4 text-slate-600 dark:text-slate-300">
+          <span>{formatMissing(card.project)}</span>
+          <span aria-hidden="true">·</span>
+          <span>{formatMissing(card.agent)}</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono">{formatMissing(card.model)}</span>
+        </div>
+      </div>
+
+      {/* Tokens vs budget liquid bar */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2 text-xs leading-4">
+          <span className="text-slate-500 dark:text-slate-400">{t.tokensUnit}</span>
+          <span className="font-mono tabular-nums text-slate-800 dark:text-slate-100">
+            {formatInteger(activeTokens)} / {formatInteger(maxTokens)}
+          </span>
+        </div>
+        <LiquidProgressBar
+          value={activeTokens ?? 0}
+          max={maxTokens ?? 1}
+          tone={isParked || isUnverified ? 'amber' : isVerified ? 'emerald' : 'indigo'}
+          ariaLabel={`${card.title} ${t.tokensUsedBudget}`}
+        />
+      </div>
+
+      {/* Parked decision prompt or Done verification evidence */}
+      {isParked && card.decisionPrompt && (
+        <p className="text-xs leading-4 text-amber-950 dark:text-amber-100 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2.5 flex items-start gap-1.5">
+          <PauseCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{card.decisionPrompt}</span>
+        </p>
+      )}
+
+      {isVerified && (
+        <p className="text-xs leading-4 font-mono text-emerald-950 dark:text-emerald-100 bg-emerald-500/10 border border-emerald-600/25 rounded-lg p-2.5 flex items-start gap-1.5">
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{formatMissing(card.verification?.evidence)}</span>
+        </p>
+      )}
+
+      {isUnverified && (
+        <p className="text-xs leading-4 text-amber-950 dark:text-amber-100 bg-amber-500/10 border border-amber-500/35 rounded-lg p-2.5 flex items-start gap-1.5">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{card.verification?.evidence ?? t.missingEvidence}</span>
+        </p>
+      )}
+
+      {/* Last activity footer */}
+      <div className="pt-2 border-t border-[var(--surface-divider)] flex items-center justify-between gap-2 text-xs leading-4 text-slate-600 dark:text-slate-300">
+        <span className="truncate font-mono">{formatMissing(card.lastActivity)}</span>
+        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+          {card.id}
+        </span>
+      </div>
+    </button>
+  );
+}
+
+export function QueueBoardScreen({
+  snapshot,
+  animationsPaused,
+  reducedMotion,
+  reducedQuality,
+  onSelectCard,
+  t,
+}: QueueBoardScreenProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [projectFilter, setProjectFilter] = useState<string>('all');
+  const [agentFilter, setAgentFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | CardStatus>('all');
+  const [flashMap, setFlashMap] = useState<Record<string, 'ignite' | 'settle'>>({});
+
+  const cardElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const prevStatusRef = useRef<Map<string, CardStatus>>(new Map());
+
+  const registerCardRef = (id: string, el: HTMLButtonElement | null) => {
+    if (el) {
+      cardElsRef.current.set(id, el);
+    } else {
+      cardElsRef.current.delete(id);
+    }
+  };
+
+  const isStale = snapshot.health.stale;
+
+  const projects = useMemo(
+    () =>
+      Array.from(
+        new Set(snapshot.cards.map((c) => c.project).filter((v): v is string => Boolean(v)))
+      ),
+    [snapshot.cards]
+  );
+
+  const agents = useMemo(
+    () =>
+      Array.from(
+        new Set(snapshot.cards.map((c) => c.agent).filter((v): v is string => Boolean(v)))
+      ),
+    [snapshot.cards]
+  );
+
+  const queueView = useMemo(
+    () =>
+      computeQueueColumnsView(snapshot.cards, {
+        searchQuery,
+        projectFilter,
+        agentFilter,
+        statusFilter,
+      }),
+    [snapshot.cards, projectFilter, agentFilter, statusFilter, searchQuery]
+  );
+
+  const hasActiveFilters = queueView.hasActiveFilters;
+
+  const filteredCards = useMemo(
+    () => queueView.columns.flatMap((col) => col.cards),
+    [queueView]
+  );
+
+  const clearAllFilters = () => {
+    setSearchQuery('');
+    setProjectFilter('all');
+    setAgentFilter('all');
+    setStatusFilter('all');
+  };
+
+  // Spring FLIP animation when cards glide across columns or reorder
+  useLayoutEffect(() => {
+    const nextRects = new Map<string, DOMRect>();
+    const nextStatuses = new Map<string, CardStatus>();
+    const newFlashes: Record<string, 'ignite' | 'settle'> = {};
+
+    filteredCards.forEach((card) => {
+      nextStatuses.set(card.id, card.status);
+      const el = cardElsRef.current.get(card.id);
+      if (!el) return;
+
+      const currentRect = el.getBoundingClientRect();
+      nextRects.set(card.id, currentRect);
+
+      const prevRect = prevRectsRef.current.get(card.id);
+      const prevStatus = prevStatusRef.current.get(card.id);
+
+      if (prevStatus && prevStatus !== card.status) {
+        if (prevStatus === 'waiting' && card.status === 'running') {
+          newFlashes[card.id] = 'ignite';
+        } else if (prevStatus === 'running' && card.status === 'done') {
+          newFlashes[card.id] = 'settle';
+        }
+      }
+
+      if (!reducedMotion && !animationsPaused && prevRect) {
+        const dx = prevRect.left - currentRect.left;
+        const dy = prevRect.top - currentRect.top;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+          el.style.transition = 'none';
+          el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          void el.getBoundingClientRect();
+          requestAnimationFrame(() => {
+            el.style.transition = 'transform 520ms cubic-bezier(0.22, 1.15, 0.36, 1)';
+            el.style.transform = 'translate3d(0, 0, 0)';
+          });
+        }
+      } else if (!reducedMotion && !animationsPaused && prevRectsRef.current.size > 0 && !prevRect) {
+        // Newly visible card slides in smoothly
+        el.style.transition = 'none';
+        el.style.opacity = '0';
+        el.style.transform = 'translate3d(0, 14px, 0) scale(0.98)';
+        void el.getBoundingClientRect();
+        requestAnimationFrame(() => {
+          el.style.transition =
+            'transform 380ms cubic-bezier(0.22, 1.15, 0.36, 1), opacity 260ms ease';
+          el.style.opacity = '1';
+          el.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        });
+      }
+    });
+
+    prevRectsRef.current = nextRects;
+    prevStatusRef.current = nextStatuses;
+
+    if (Object.keys(newFlashes).length > 0) {
+      setFlashMap((prev) => ({...prev, ...newFlashes}));
+      const timer = window.setTimeout(() => {
+        setFlashMap((prev) => {
+          const copy = {...prev};
+          for (const id of Object.keys(newFlashes)) {
+            delete copy[id];
+          }
+          return copy;
+        });
+      }, 1050);
+      return () => window.clearTimeout(timer);
+    }
+  }, [filteredCards, reducedMotion, animationsPaused]);
+
+  const columnMeta: Record<CardStatus, {title: string; tone: CapsuleTone}> = {
+    waiting: {title: t.columnWaiting, tone: 'waiting'},
+    running: {title: t.columnRunning, tone: 'running'},
+    parked: {title: t.columnParked, tone: 'parked'},
+    done: {title: t.columnDoneToday, tone: 'verified'},
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Top Toolbar: Persistent Done/Total + Search + Project/Agent/Status Filters */}
+      <GlassCard className="p-4 sm:p-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm leading-5 font-bold text-slate-900 dark:text-white">
+              {t.queueDoneTotal}:{' '}
+              <span className="font-mono tabular-nums text-indigo-700 dark:text-indigo-300">
+                {queueView.counts.doneToday}/{queueView.counts.totalToday}
+              </span>
+            </span>
+            <span aria-hidden="true" className="text-slate-400 hidden sm:inline">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-xs leading-4 text-slate-600 dark:text-slate-300">
+              <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t.v2BoardReadOnlyNote}</span>
+            </span>
+          </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs leading-4 font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 focus-visible:outline-2 focus-visible:outline-indigo-600 transition"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>{t.clearFilters}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Filter Controls */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="relative">
+            <Search
+              className="h-4 w-4 text-slate-500 dark:text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t.searchCardsPlaceholder}
+              aria-label={t.searchCardsPlaceholder}
+              className="min-h-[44px] w-full rounded-lg ps-9 pe-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-indigo-600"
+            />
+          </div>
+
+          <select
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            aria-label={t.projectLabel}
+            className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
+          >
+            <option value="all">{t.filterAllProjects}</option>
+            {projects.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={agentFilter}
+            onChange={(e) => setAgentFilter(e.target.value)}
+            aria-label={t.agentLabel}
+            className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
+          >
+            <option value="all">{t.filterAllAgents}</option>
+            {agents.map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | CardStatus)}
+            aria-label={t.filterAllStatuses}
+            className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
+          >
+            <option value="all">{t.filterAllStatuses}</option>
+            <option value="waiting">{t.columnWaiting}</option>
+            <option value="running">{t.columnRunning}</option>
+            <option value="parked">{t.columnParked}</option>
+            <option value="done">{t.columnDoneToday}</option>
+          </select>
+        </div>
+      </GlassCard>
+
+      {/* Four Frosted-Glass Tray Columns (12-col desktop -> 3 cols each; 4-col mobile -> stacked) */}
+      <div className="grid grid-cols-4 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
+        {queueView.columns.map((col) => {
+          const meta = columnMeta[col.status];
+          const columnCards = col.cards;
+          return (
+            <section
+              key={col.status}
+              aria-label={meta.title}
+              className="liquid-glass-tray col-span-4 lg:col-span-3 rounded-2xl p-4 flex flex-col gap-4"
+            >
+              {/* Column Header with Reconciled Count */}
+              <header className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--surface-divider)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <StatusCapsule tone={meta.tone} label={meta.title} stale={isStale} />
+                </div>
+                <span className="font-mono text-sm leading-5 font-bold tabular-nums text-slate-900 dark:text-white shrink-0">
+                  {col.headerCountLabel}
+                </span>
+              </header>
+
+              {/* Column Cards or Empty State */}
+              {columnCards.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--glass-rim-subtle)] p-6 text-center flex flex-col items-center gap-2">
+                  <Inbox
+                    className="h-6 w-6 text-slate-500 dark:text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <p className="text-sm leading-5 font-medium text-slate-800 dark:text-slate-100">
+                    {t.emptyColumnTitle}
+                  </p>
+                  <p className="text-xs leading-4 text-slate-600 dark:text-slate-300">
+                    {hasActiveFilters ? t.emptyColumnFilteredDesc : t.emptyColumnDesc}
+                  </p>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={clearAllFilters}
+                      className="mt-2 min-h-[44px] px-3 rounded-lg text-xs leading-4 font-medium bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 focus-visible:outline-2 focus-visible:outline-indigo-600 transition"
+                    >
+                      {t.clearFilters}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {columnCards.map((card) => (
+                    <QueueCardButton
+                      key={card.id}
+                      card={card}
+                      stale={isStale}
+                      animationsPaused={animationsPaused}
+                      reducedMotion={reducedMotion}
+                      reducedQuality={reducedQuality}
+                      flashState={flashMap[card.id]}
+                      registerRef={registerCardRef}
+                      onSelect={onSelectCard}
+                      t={t}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

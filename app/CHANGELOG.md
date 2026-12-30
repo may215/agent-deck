@@ -1,0 +1,81 @@
+# Changelog
+
+All notable changes to **Agent Deck for OpenCode** are documented in this file.
+
+## [1.1.0] - 2026-12-30 (Stage 7 Operational Expansion + UI & Locale Fixes)
+### Fixed
+- **Top-bar Simulate-live label parity**: Eliminated the duplicate `"Simulate live"` label in English (`AppShell.tsx` + `src/lib/topBarControls.ts`) so the status capsule shows `"Live · Mock snapshot"` / `"Paused · Stale data"` while only one toggle button renders `"Simulate live (Demo)"` / `"Stop live demo"`.
+- **Post-reset toast localization**: Resetting all settings from English back to Hebrew default (`App.tsx`) now emits `getPostResetToastMessage()`, displaying the restored Hebrew confirmation toast immediately.
+- **Remaining untranslated UI strings & stage markers**: Localized `'DARK'`/`'LIGHT'`, `'s'`, `'7d · ...d'`, stale `v0.6.0` version markers, and hardcoded `/6` stage badge denominator (`SettingsScreen.tsx`, `OverviewScreen.tsx`, `translations.ts`).
+
+### Added
+- **Needs-Me Inbox** (`src/screens/NeedsMeInboxScreen.tsx`, `src/lib/needsMeInbox.ts`): Read-only inbox aggregating `permission`, `question`, `error`, `stuck`, `queue-empty`, `stop-file`, `mismatch`, and `quota` (`70/85/95%`) items with severity, age, card/session deep links, browser-local Snooze & Mark Seen (`localStorage`), nav badge counter, demo preview toggles (`STOP` / `queue-empty`), and an honest Desktop Notification permission tester.
+- **Metrics & Graphs + Quotas, Loop & Context Composition** (`src/screens/MetricsGraphsScreen.tsx`, `src/lib/metricsAnalytics.ts`): Throughput, verified/day, avg & median cycle/wait time, success/mismatch/stuck rates, cost per verified card (`$0.44`), quota burn-down forecast, context peak & compactions, 5-hour/weekly quota gauges (`70/85/95%`), tool/retry loop detection card, context composition bar, 7d vs previous 7d period compare, SVG Liquid Area, Stacked Bars, Activity Heatmap, Sankey (`Agent → Tool → Outcome`), sparklines, RTL chart mirroring, expandable accessible `<table>` views under every chart, and CSV/JSON/PNG export reconciled 1:1 with Tokens & Reports.
+- **History Replay, Session Compare, Changes & Config Health** (`src/screens/HistoryOpsScreen.tsx`, `src/lib/historyCompare.ts`): Step-by-step replay scrubber + play/pause, side-by-side comparison for up to 3 sessions, read-only Changes summary (branch, PR, diffs, commits, CI checks), and Config Health audit (`Hooks`, `Settings`, `Skills`, `MCP`, `Model Server`).
+- **Messaging Integrations in Settings** (`src/screens/SettingsScreen.tsx`, `src/config/settingsStore.ts`): Dedicated cards for Slack, Discord, Telegram, Email, and Generic Webhook with enable toggle, sanitized target label, masked session-only credential input (never persisted or exported), event routing checkboxes, instant/digest delivery mode, dedupe & cooldown inputs, Quiet Hours + Shabbat/Holiday pause notice, and an honest Demo test message action.
+
+## [1.0.0] - 2026-12-30 (Stage 6 Final Release + Two Number Fixes)
+### Fixed
+- **Cost per completed card**: Computed strictly via `computeCostPerCompletedCard(todayCostUsd, completedCardsCount)` (`$2.18 / 7 = $0.31`) rather than dividing by `11` or only done-card cost subset, backed by regression test `cost_per_completed_card_divides_today_cost_by_completed_cards_not_eleven`.
+- **Reports summary strip non-double-counting**: Split `buildReportsAudit()` into strictly disjoint categories (`verified + unverified + mismatch + needsDecision = reportsToday` (`5 + 0 + 2 + 1 = 8`), plus `inProgress = 4` totaling all `12` records) so every summary pill matches the report list 1:1.
+
+### Added
+- Full **Settings & Collector Readiness** screen (`src/screens/SettingsScreen.tsx`, `src/config/settingsStore.ts`):
+  - Instant persisted Hebrew RTL / English LTR switch with localized `he-IL` / `en-US` number & date preview.
+  - **Color Management**: 4 Liquid Glass palette presets (`Indigo`, `Ocean`, `Emerald`, `Amethyst`) + custom pickers for Light & Dark separately, live Liquid Glass preview card, WCAG AA `4.5:1` glass contrast checker warning, reset, and Palette JSON import/export.
+  - **Font Management**: Hebrew UI font (`Heebo`, `Assistant`, `Rubik`), Latin UI font (`Inter`, `Plus Jakarta Sans`, `IBM Plex Sans`), Heading font, size scale (`90%–115%`), tabular numerals toggle, live bilingual preview, and reset.
+  - **Alerts & Thresholds**: silent-card minutes, budget %, context %, queue-empty toggle, quiet hours (`start`/`end`), Shabbat/holiday pause, and notification channels (`v2` webhook placeholder labeled).
+  - **Collector Readiness**: clear Mock/Demo status badge, URL field, masked session-only token field (never echoed back, stored, or exported), honest demo test-connection result, data contract version, sample age, stale threshold, project allowlist editor, read-only `v1` notice, and copyable setup summary.
+  - **App Section**: `v1.0.0` (`6/6`), live `/health` checker, version-filtered error log viewer with seeded demo entries, full settings JSON export/import/reset, and open-source placeholder links.
+- **PWA Support (`vite-plugin-pwa`)**: Web App Manifest (`display: standalone`), `180x180`, `192x192`, `512x512`, and safe-zone padded maskable PNG icons in `/public`, Workbox precache & font caching, `PWAInstallButton` + iOS Safari installation guide, and `OfflineBanner`.
+
+## [0.6.0] - 2026-12-30 (Stage 5 + Token Reconciliation Fix)
+### Fixed
+- Single-source-of-truth token reconciliation via `reconcileSnapshotTotals()` in `src/lib/tokensAnalytics.ts`, applied across `MOCK_SNAPSHOT`, `getSnapshot()`, and `buildSimulatedSnapshot()` so Today hero total (`2,209,116`), sum of 5 token buckets (`449,734 + 30,820 + 17,851 + 1,649,811 + 60,900`), per-card breakdown sum, Overview today total, and 7-day today entry always match exactly (`$2.18`).
+- Added automated regression tests (`tests/tokenReconciliation.test.ts`) verifying base snapshot, `getSnapshot()`, and all `Simulate live` steps `0..12`.
+
+### Added
+- Full **Reports — Claimed vs Verified Audit Center** screen (`src/screens/ReportsScreen.tsx`) and `src/lib/reportsAudit.ts`:
+  - Summary strip with reports today, verified, unverified, mismatch, needs-decision, and verification rate SVG liquid ring.
+  - Top **Mismatch Queue** listing every claimed-done card with missing or contradicting evidence ordered oldest-first with deterministic age.
+  - Filterable glass audit ledger (`status`, `project`, `agent`, text search) with green verified evidence, amber unverified warnings, red/amber mismatch highlights, frosted parked cards, and `.report-verify-pulse` animation when a card becomes verified during `Simulate live`.
+- Focus-trapped thick-glass **ReportDetailDrawer** (`src/components/ReportDetailDrawer.tsx`) with full report text, side-by-side Claimed vs Verified comparison, 4-part Evidence Checklist, Card Event Timeline, Copy actions (`report`, `card ID`, `evidence`), Card/Session drawer navigation links, and disabled `v2` Approve/Reject placeholders.
+
+## [0.5.0] - 2026-12-30 (Stage 4 + Queue Count Bug Fix)
+### Fixed
+- Derived Queue Board, Overview, and Top Bar queue counts (`waiting`, `running`, `parked`, `doneToday`, `totalToday`) directly from `snapshot.cards` via `src/lib/queueCounts.ts`, and reconciled `buildSimulatedSnapshot()` in every simulation step so column header counts always match visible cards.
+- Added automated regression tests (`tests/queueCounts.test.ts`) verifying all simulation steps, stale metadata resilience, and filter count reconciliation.
+
+### Added
+- Full **Tokens & Cost** screen (`src/screens/TokensCostScreen.tsx`):
+  - Today totals hero card with input/output/reasoning/cacheRead/cacheWrite breakdown, proportional liquid composition bar, cache hit rate, cost per completed card, active burn rate, and over-budget counter.
+  - Interactive **7-day liquid SVG chart** (indigo-to-cyan gradient bars + area + cost curve + completed cards) with hover/tap/focus tooltips in Hebrew & English.
+  - Sortable breakdown table (`Per Card`, `Per Agent`, `Per Model`, `Per Project`) with liquid budget bars, over-budget warnings, and tabular numerals.
+  - **Token-Saving View** highlighting fixed-context window size per session, context %, burn rate, and over-budget/high-burn cards.
+  - Project/agent/model/search filters, empty states, and **Export CSV** / **Export JSON** client downloads.
+
+## [0.4.0] - 2026-12-30 (Animation Layer)
+### Added
+- **Agent Communication Map (`AgentCommMap`)** on Overview and Sessions: glowing glass nodes for Collector, Queue, Main Session, Model, Subagents, and Verified output connected by curved SVG liquid threads with directional light packets whose speed and brightness reflect live snapshot activity.
+- **Data-Transfer Pulses & Thinking Presence**: animated token stream particles on running cards and busy sessions, soft neural shimmer backdrop on active agent cards, concentric ripples on active tool-calling nodes, and ticking sheen (`AnimatedNumber`) on changing token/cost metrics.
+- **Queue Card Spring FLIP & Status Rim Flashes**: queue cards smoothly glide between columns via `useLayoutEffect` FLIP springs (`waiting -> running` ignites an indigo glow, `running -> done` settles with an emerald rim flash, `-> parked` applies frosted desaturation) plus a clearly labeled **"Simulate live (Demo)"** top-bar toggle powered by `buildSimulatedSnapshot()`.
+- **Reactive Ambient Aurora & Guardrails**: aurora intensity/drift responds to `idle` / `busy` / `high` / `stale` activity, all animations pause automatically when the tab is hidden or stale, `prefers-reduced-motion` renders static directional arrows and labels, and `reduced` glass quality disables particles, shimmer, and ripples first.
+
+## [0.3.0] - 2026-12-30 (Stage 3)
+### Added
+- Full **Sessions** screen featuring a hierarchical session tree (main session + subagents nested by `parentId` with liquid connecting threads).
+- Session rows displaying title, project, agent, model + variant, `busy`/`idle`/`error` glass status capsules, started/elapsed/last activity, context % liquid bars with `>80%` warning color, full token breakdown + cost, and last tool call (name, summary, time, status).
+- **Execution Waterfall** (`time × agent` lanes) with glass timeline bars positioned by start/end offsets and breathing glow on active bars extending to `now`.
+- Focus-trapped **SessionDetailDrawer** with full token breakdown, context %, recent tool call history, clickable parent/child navigation links, copy session ID button, and disabled `v2` stop/steer placeholder.
+- Live project, agent, status filters, search, and empty states.
+
+## [0.2.0] - 2026-12-30 (Stage 2)
+### Added
+- Full **Queue Board** screen with 4 frosted-glass tray columns (`Waiting`, `Running`, `Parked (needs decision)`, `Done today`) reconciling with snapshot counts (`3 / 1 / 1 / 7`, `7/12` always visible).
+- Read-only Queue cards displaying title, project, agent, model, glass status capsule, start/elapsed time, tokens vs. budget liquid bar, last activity, and verified/unverified evidence states.
+- Live Queue filters by project, agent, status, and text search, with per-column empty states.
+- Upgraded **CardDetailDrawer** with focus trapping, depth-blurred scrim, full token/budget/evidence breakdown, and copy buttons.
+
+## [0.1.0] - 2026-12-29 (Stage 1)
+### Added
+- Floating detached iOS 26 Liquid Glass shell, Overview screen bound to `getSnapshot()`, Hebrew RTL + English LTR, Light/Dark themes, stale banner, `/health` endpoint, versioned error log viewer, and open-source docs.

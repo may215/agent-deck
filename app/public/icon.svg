@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="deckBg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8" />
+      <stop offset="45%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#1E1B4B" />
+    </linearGradient>
+    <linearGradient id="deckRim" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#A5B4FC" stop-opacity="0.25" />
+    </linearGradient>
+    <linearGradient id="deckPane" x1="112" y1="112" x2="400" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#E0E7FF" stop-opacity="0.08" />
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#deckBg)" stroke="url(#deckRim)" stroke-width="8" />
+  <rect x="104" y="120" width="304" height="84" rx="28" fill="url(#deckPane)" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="4" />
+  <rect x="104" y="232" width="204" height="68" rx="24" fill="#FFFFFF" fill-opacity="0.22" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="4" />
+  <circle cx="366" cy="266" r="34" fill="#67E8F9" fill-opacity="0.85" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="4" />
+  <rect x="104" y="328" width="304" height="56" rx="20" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="4" />
+  <rect x="116" y="340" width="196" height="32" rx="12" fill="#38BDF8" fill-opacity="0.75" />
+</svg>

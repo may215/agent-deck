@@ -1,0 +1,7 @@
+{"cards":[
+{"id":"card-1","title":"Waiting card","status":"waiting","tokens":0,"costUsd":0},
+{"id":"card-2","title":"Running silent card","status":"running","tokens":120000,"costUsd":0.5,"lastActivityAt":"2026-12-30T08:00:00.000Z"},
+{"id":"card-3","title":"Parked decision card","status":"parked","tokens":1000,"costUsd":0.01,"updatedAt":"2026-12-30T08:30:00.000Z"},
+{"id":"card-4","title":"Done verified","status":"done","verified":true,"tokens":200000,"costUsd":1.0},
+{"id":"card-5","title":"Done unverified api_key=supersecretvalue","status":"done","verified":false,"tokens":50000,"costUsd":0.68}
+]}

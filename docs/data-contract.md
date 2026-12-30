@@ -1,0 +1,56 @@
+# Data contract — collector → UI (v1)
+
+The UI consumes ONE snapshot object (poll or SSE `snapshot` event). The collector (local Node.js) produces it. UI ships with mock-data.json in exactly this shape; every field below must render, and missing optional fields render as "—", never invented.
+
+```jsonc
+{
+  "version": "0.1.0",                 // app/collector version
+  "sampledAt": "2026-12-30T09:47:00+02:00",
+  "stale": false,                     // true when host unreachable; UI shows stale banner + age
+  "host": { "name": "MacBook Pro", "reachable": true, "opencodeVersion": "2.6.7", "serverVersion": "2.4.4" },
+  "queue": {
+    "stopPresent": false,
+    "counts": { "waiting": 3, "running": 1, "parked": 1, "doneToday": 7, "totalToday": 12 },
+    "cards": [{
+      "id": "meshiv-widget-position-20261230",
+      "title": "Widget position choice",
+      "project": "deskcommcrm",
+      "status": "running",            // waiting|running|parked|done|failed
+      "agent": "builder", "model": "provider/model",
+      "startedAt": "...", "lastActivityAt": "...", "elapsedSec": 754,
+      "budget": { "maxMinutes": 45, "maxTokens": 250000 },
+      "tokens": { "input": 81234, "output": 5210, "reasoning": 3011, "cacheRead": 402211, "cacheWrite": 12000, "costUsd": 0.42 },
+      "currentStep": "Running e2e tests",
+      "stopCondition": "Stop if tenant version does not change",
+      "sessionId": "ses_...",
+      "report": { "claimed": "done", "verified": true, "evidence": "tenant 0.6.5 live, tests 447/447", "text": "..." }
+    }]
+  },
+  "sessions": [{
+    "id": "ses_...", "title": "...", "project": "deskcommcrm", "agent": "builder",
+    "model": "provider/model", "status": "busy",   // busy|idle|error
+    "parentId": null,                              // subagents point to parent
+    "startedAt": "...", "lastActivityAt": "...",
+    "contextPercent": 63,
+    "tokens": { "input": 0, "output": 0, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0, "costUsd": 0 },
+    "lastTool": { "name": "bash", "summary": "npm test", "at": "...", "status": "ok" }
+  }],
+  "alerts": [{
+    "id": "stuck-1", "severity": "warning",        // info|warning|critical
+    "kind": "card-silent",                          // queue-empty|stop-present|card-silent|budget|unverified-done|host-offline|needs-decision
+    "messageHe": "הכרטיס שקט 14 דקות", "messageEn": "Card silent for 14 minutes",
+    "cardId": "...", "since": "..."
+  }],
+  "totals": {
+    "today": { "cardsDone": 7, "tokensInput": 0, "tokensOutput": 0, "costUsd": 0 },
+    "last7Days": [{ "date": "2026-12-30", "cardsDone": 7, "tokens": 0, "costUsd": 0 }]
+  }
+}
+```
+
+Rules:
+- Read-only v1: no endpoint mutates queue, STOP, sessions, or files.
+- Secrets never appear: no API keys, passwords, env values; collector redacts secret patterns in report/tool text.
+- `stale: true` or old `sampledAt` ⇒ UI banner "נתונים לא עדכניים / Stale data" with age; live pulsing indicators turn off.
+- Verified-done requires evidence text; claimed-done without evidence renders amber "לא אומת / Unverified", never green.
+- All timestamps ISO with timezone; UI formats he-IL / en-US per language toggle.
