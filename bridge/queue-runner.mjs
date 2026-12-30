@@ -30,6 +30,12 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dispatchPending, normalizeDispatcherConfig } from './dispatcher.mjs';
+import {
+  DEFAULT_FAILURE_TRIAGE_CONFIG,
+  normalizeFailureTriageConfig,
+  sanitizeRetryState,
+  triageFailure,
+} from './failure-triage.mjs';
 
 export const MAX_SESSION_CONTEXT_TOKENS = 100000;
 export const DEFAULT_CARD_TOKEN_BUDGET = 250000;
@@ -63,6 +69,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     sourceFile: 'dispatch-queue.json',
     projectLanes: Object.freeze({}),
   }),
+  failureTriage: DEFAULT_FAILURE_TRIAGE_CONFIG,
 });
 
 export const LANES = Object.freeze({
@@ -478,6 +485,7 @@ export function loadConfig(env = process.env, argv = process.argv) {
     filters,
     lanes: normalizeLanes(raw.lanes),
     dispatcher: normalizeDispatcherConfig(raw.dispatcher, env),
+    failureTriage: normalizeFailureTriageConfig(raw.failureTriage, env),
   };
 }
 
@@ -614,6 +622,7 @@ function loadState(lane) {
         lane: lane.name,
         processed: Array.isArray(legacy?.processed) ? legacy.processed : [],
         rejected: Array.isArray(legacy?.rejected) ? legacy.rejected : [],
+        retries: {},
       };
       writeJson(p, migrated);
       return migrated;
@@ -624,6 +633,7 @@ function loadState(lane) {
   state.lane = lane.name;
   if (!Array.isArray(state.processed)) state.processed = [];
   if (!Array.isArray(state.rejected)) state.rejected = [];
+  state.retries = sanitizeRetryState(state.retries);
   return state;
 }
 function saveState(lane, state) { writeJson(statePath(lane), state); }
@@ -879,14 +889,97 @@ async function runCard(card, lane) {
   return out;
 }
 
+function markProcessed(state, id) {
+  if (!state.processed.includes(id)) state.processed.push(id);
+}
+
+function clearRetry(state, id) {
+  if (state.retries && Object.prototype.hasOwnProperty.call(state.retries, id)) {
+    delete state.retries[id];
+    return true;
+  }
+  return false;
+}
+
+// Applies automatic failure triage to a finished/failed card result. Outbox
+// state becomes retrying / requeued-split / parked; the card report keeps its
+// legacy terminal `state` (backward compatible) and adds `triage` +
+// `triage_state`. Disabled triage leaves legacy behavior untouched.
+function applyFailureTriage(card, lane, state, out) {
+  const c = cfg();
+  const triageConfig = normalizeFailureTriageConfig(c.failureTriage, {});
+  const isFailure = out.state !== 'done' && out.state !== 'stopped';
+  if (!triageConfig.enabled || !isFailure) {
+    const hadRetry = clearRetry(state, card.id);
+    if (!state.processed.includes(card.id)) {
+      markProcessed(state, card.id);
+      saveState(lane, state);
+    } else if (hadRetry) {
+      saveState(lane, state);
+    }
+    return out;
+  }
+  if (isStopped(lane)) {
+    if (clearRetry(state, card.id)) saveState(lane, state);
+    return out;
+  }
+  let decision = null;
+  try {
+    decision = triageFailure({
+      card,
+      result: out,
+      lane: lane.name,
+      bridgeDir: c.dir,
+      config: { ...c, failureTriage: triageConfig },
+      state,
+      queueFile: join(c.dir, lane.queueFiles[0]),
+      filters: c.filters,
+      now: Date.now(),
+      stopped: false,
+    });
+  } catch (err) {
+    log(lane.name, `card ${card.id} triage error: ${short(err, c.filters.maxErrorChars)}`);
+  }
+  if (!decision || decision.action === 'noop') {
+    markProcessed(state, card.id);
+    saveState(lane, state);
+    return out;
+  }
+  if (decision.action === 'retry') {
+    state.processed = state.processed.filter((id) => id !== card.id);
+    saveState(lane, state);
+    const outboxOut = { ...out, state: 'retrying', triage: decision.triage, updated_at: now() };
+    const reportOut = { ...out, triage: decision.triage, triage_state: 'retrying' };
+    writeLaneOutbox(lane, outboxOut);
+    writeReport(lane, card.id, reportOut);
+    log(lane.name, `card ${card.id} retrying attempt=${decision.triage.attempt}/${decision.triage.max_attempts} not_before=${decision.triage.next_attempt_at}`);
+    return outboxOut;
+  }
+  const newState = decision.action === 'split' ? 'requeued-split' : 'parked';
+  clearRetry(state, card.id);
+  markProcessed(state, card.id);
+  saveState(lane, state);
+  const outboxOut = { ...out, state: newState, triage: decision.triage, updated_at: now() };
+  const reportOut = { ...out, triage: decision.triage, triage_state: newState };
+  writeLaneOutbox(lane, outboxOut);
+  writeReport(lane, card.id, reportOut);
+  if (decision.action === 'split') {
+    log(lane.name, `card ${card.id} requeued-split children=${(decision.triage.children || []).join(',')}`);
+  } else {
+    log(lane.name, `card ${card.id} parked (${decision.classification}${decision.triage?.reason ? `: ${decision.triage.reason}` : ''})`);
+  }
+  return outboxOut;
+}
+
 async function runOne(card, lane, state) {
   const c = cfg();
-  state.processed.push(card.id);
+  markProcessed(state, card.id);
   saveState(lane, state);
+  let out;
   try {
-    return await runCard(card, lane);
+    out = await runCard(card, lane);
   } catch (err) {
-    const out = {
+    out = {
       id: card.id,
       title: card.title != null ? short(card.title, c.filters.maxTitleChars) : null,
       lane: lane.name,
@@ -899,8 +992,20 @@ async function runOne(card, lane, state) {
     writeLaneOutbox(lane, out);
     writeReport(lane, card.id, out);
     log(lane.name, `card ${card.id} failed: ${short(err, c.filters.maxErrorChars)}`);
-    return out;
   }
+  return applyFailureTriage(card, lane, state, out);
+}
+
+// A pending card with a transient retry entry is not run before `not_before`.
+function retryWaitEntry(card, state) {
+  if (!card || typeof card.id !== 'string') return null;
+  const entry = state?.retries && Object.prototype.hasOwnProperty.call(state.retries, card.id)
+    ? state.retries[card.id]
+    : null;
+  if (!entry || !entry.not_before) return null;
+  const due = Date.parse(entry.not_before);
+  if (Number.isFinite(due) && Date.now() < due) return entry;
+  return null;
 }
 
 function readQueueSummary(lane, queueId) {
@@ -938,6 +1043,17 @@ async function tickLane(lane, state) {
         writeLaneQueueOutbox(lane, summary);
         writeWaiting(lane, summary.waiting);
         return;
+      }
+      const waitRetry = retryWaitEntry(card, state);
+      if (waitRetry) {
+        summary.waiting.push({
+          id: card.id,
+          state: 'waiting',
+          reason: 'retry_not_before',
+          not_before: waitRetry.not_before,
+          attempt: waitRetry.attempt,
+        });
+        continue;
       }
       const v = validateCard(card);
       if (!v.ok) {
@@ -984,6 +1100,7 @@ async function tickLane(lane, state) {
   if (!card) return;
   if (state.processed.includes(cardIdentity(card))) return;
   if (isStopped(lane)) return;
+  if (retryWaitEntry(card, state)) return;
   const v = validateCard(card);
   if (!v.ok) { rejectCard(card, lane, state, v.reason, v.error); return; }
   const laneLock = acquireLaneLock(lane, card);
@@ -1058,6 +1175,7 @@ export function startBridge(config = loadConfig()) {
     ...config,
     lanes: normalizeLanes(config?.lanes),
     dispatcher: normalizeDispatcherConfig(config?.dispatcher, {}),
+    failureTriage: normalizeFailureTriageConfig(config?.failureTriage, {}),
   };
   ACTIVE = normalized;
   AUTH = null;

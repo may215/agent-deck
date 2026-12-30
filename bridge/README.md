@@ -12,8 +12,10 @@ outbox/state/report files that the Agent Deck collector reads (read-only).
 | `queue-runner.mjs` | Runner: lanes, locks, STOP, budgets, reports, filters |
 | `queue-runner.config.example.json` | Example configuration (copy and edit) |
 | `dispatcher.mjs` | Optional task dispatcher (off by default): routes source queue cards into lanes |
+| `failure-triage.mjs` | Automatic failure triage: classify, split budget cards, retry transient, park with evidence |
 | `queue-runner.test.mjs` | Regression tests against a local stub API |
 | `dispatcher.test.mjs` | Dispatcher routing, safety and idempotency tests |
+| `failure-triage.test.mjs` | Failure classification, split, retry, parking, audit lineage and redaction tests |
 
 ## Install
 
@@ -52,6 +54,7 @@ Environment variables override config values:
 | `AGENT_DECK_BRIDGE_MAX_LOG_CHARS` | `300` | Console line cap |
 | `AGENT_DECK_BRIDGE_MAX_ERROR_CHARS` | `500` | Report error cap |
 | `AGENT_DECK_BRIDGE_DISPATCHER_ENABLED` | unset (config) | `1`/`true` or `0`/`false` override for `dispatcher.enabled` |
+| `AGENT_DECK_BRIDGE_FAILURE_TRIAGE_ENABLED` | unset (config) | `1`/`true` or `0`/`false` override for `failureTriage.enabled` |
 
 Secrets are read only from the password file and are never written to logs,
 reports, outbox files, state or config examples.
@@ -149,6 +152,68 @@ no dispatch queue file is read or written.
   (`dispatched: [ids]`, `skipped: [{ id, reason }]`, `counts`), never prompt
   text. Reasons: `invalid_card`, `directory_not_allowed`, `no_lane_mapping`,
   `unknown_lane`, `duplicate_id`, `stopped`, `target_is_source`.
+
+## Failure triage (on by default)
+
+`failure-triage.mjs` classifies every failed card result (not `done`/`stopped`)
+into exactly one class and applies a deterministic policy:
+
+| Class | Trigger examples | Policy |
+|---|---|---|
+| `decision` | `needs-decision`, `decision-required`, `failure_class: "decision"` | Park in `needs-me.json`; never retried, never split |
+| `budget` | `token-budget-exceeded`, `limit_reason: "card-token-budget"`, quota-budget state | Split into 2 smaller child cards; park with evidence when a floor is hit |
+| `transient` | timeout, network errors, 5xx, 429, overloaded, session-create race | Retry after `retryDelayMs` up to `maxAttempts`; then park with evidence |
+| `error` | everything else, including `context-ceiling-exceeded` and unknown text | Park immediately with evidence (safe default) |
+
+```json
+{
+  "failureTriage": {
+    "enabled": true,
+    "maxAttempts": 2,
+    "retryDelayMs": 60000,
+    "minChildBudget": 50000,
+    "maxSplitDepth": 2,
+    "splitCount": 2
+  }
+}
+```
+
+- `enabled` defaults to `true`; set `false` or
+  `AGENT_DECK_BRIDGE_FAILURE_TRIAGE_ENABLED=0` for exact legacy behavior (no
+  retries, no splits, no `needs-me.json`, no `failure-audit.jsonl`).
+- **Budget split**: the parent is never re-run. Children get ids
+  `<base>-s1`, `<base>-s2` (base truncated so ids stay <= 60 chars), budget
+  `floor(parentBudget / 2)`, the parent directory, a `(part i/2)` title, the
+  parent prompt plus a short split note (still within `maxCardPromptChars`),
+  and `split_of` / `parent_id` / `split_depth + 1`. They are appended
+  atomically to the lane's first queue file (existing cards kept, duplicate
+  child ids never appended twice). When `floor(parentBudget / 2)` is below
+  `minChildBudget` or `split_depth >= maxSplitDepth`, the card is parked with
+  evidence instead of split.
+- **Transient retry**: the first transient failure stores
+  `{attempt: 2, not_before, source_card_id, classification: "transient"}` in
+  the lane state `retries` map; the same card stays pending and is not run
+  before `not_before`. On success it finishes `done`; a second transient
+  failure at `maxAttempts` parks the card with evidence (no re-run loop).
+- **Parking**: decision/error/max-attempts/budget-floor failures are written to
+  `needs-me.json` (`{ "items": [...] }`, deduped by card id, atomic, redacted
+  and truncated) with `evidence` (`classification`, `attempts`,
+  `max_attempts`, `errors`, `last_error`, `last_state`, `source_card_id`,
+  `audit_ref`). Prompts and secrets are never written there.
+- **States**: outbox/queue-outbox `state` becomes `retrying`,
+  `requeued-split` or `parked` with a `triage` block. Card reports keep the
+  legacy terminal `state` (`failed`, `timeout`, `token-budget-exceeded`, ...)
+  for backward compatibility and add `triage` + `triage_state`.
+- **Audit**: append-only `failure-audit.jsonl` in the bridge directory, one
+  JSON object per line
+  (`{at, event, lane, card_id, source_card_id, classification, attempt, status, reason, evidence?, ref}`),
+  line size capped and secrets redacted. Events: `retried`, `split`,
+  `split-child`, `parked`. `readFailureAudit({bridgeDir, cardId})` returns
+  entries for a card id or its source lineage (source + children/retries).
+- **STOP**: a global or lane STOP prevents retry/split/park writes; the card
+  keeps its legacy result. Malformed or oversized retry state is ignored.
+- Test the real flow with
+  `node --test bridge/queue-runner.test.mjs bridge/dispatcher.test.mjs bridge/isolation.test.mjs bridge/failure-triage.test.mjs`.
 
 ## Budgets and token-saving filters
 

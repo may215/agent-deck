@@ -27,6 +27,14 @@
     "sourceFile": "dispatch-queue.json",
     "projectLanes": {}
   },
+  "failureTriage": {
+    "enabled": true,
+    "maxAttempts": 2,
+    "retryDelayMs": 60000,
+    "minChildBudget": 50000,
+    "maxSplitDepth": 2,
+    "splitCount": 2
+  },
   "pollMs": 5000,
   "cardPollMs": 10000,
   "idleGraceMs": 20000,
