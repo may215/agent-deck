@@ -2,6 +2,7 @@ import type {
   ActivityHeatmapCell,
   AgentDeckSnapshot,
   AgentSession,
+  BridgeHeartbeat,
   CardFailure,
   CardVerification,
   DailyTotal,
@@ -17,12 +18,15 @@ import type {
   LaneSummary,
   ModelSwitchEvent,
   PreviousPeriodComparison,
+  ProgressEvent,
+  ProgressEventBlockedBy,
+  ProgressEventType,
   ReplayTraceEvent,
   SankeyEdgeRecord,
   StoredSnapshotEntry,
   TokenBreakdown,
 } from '../types/snapshot.ts';
-import {DEFAULT_LANE_IDS, isSafeLaneId} from '../types/snapshot.ts';
+import {DEFAULT_LANE_IDS, PROGRESS_EVENT_TYPES, isSafeLaneId} from '../types/snapshot.ts';
 import {getModelSwitchState} from './modelBreakdown.ts';
 
 // Maps the local collector contract (queue/totals/alerts/lanes/failures) onto
@@ -57,6 +61,9 @@ export interface CollectorSnapshot {
   previousPeriod?: Record<string, unknown> | null;
   activityHeatmap?: Array<Record<string, unknown>>;
   sankeyFlows?: Array<Record<string, unknown>>;
+  // Card 18 additive fields; absent on older collectors.
+  progressEvents?: unknown;
+  bridgeHeartbeat?: unknown;
 }
 
 export function isCollectorSnapshot(value: unknown): value is CollectorSnapshot {
@@ -285,7 +292,7 @@ function mapAlert(raw: Record<string, unknown>): DeckAlert {
   return {
     id: String(raw.id ?? kind),
     severity: raw.severity === 'critical' ? 'error' : raw.severity === 'info' ? 'info' : 'warning',
-    kind: kind === 'needs-decision' ? 'parked-decision' : kind === 'unverified-done' ? 'unverified-done' : 'host',
+    kind: kind === 'needs-decision' ? 'parked-decision' : kind === 'unverified-done' ? 'unverified-done' : kind === 'waiting-stuck' ? 'waiting-stuck' : 'host',
     titleKey: 'alertHost',
     cardId: (raw.cardId as string) ?? null,
     cardTitle: null,
@@ -639,6 +646,104 @@ function mapDailyTotals(value: unknown): DailyTotal[] {
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
+export const MAX_PROGRESS_EVENTS = 500;
+
+function progressTextOrNull(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const text = String(value)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text ? text : null;
+}
+
+function mapBlockedBy(value: unknown): ProgressEventBlockedBy | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' || typeof value === 'number') {
+    const cardId = progressTextOrNull(value);
+    return cardId ? {lane: null, cardId} : null;
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const lane = normalizeLane(raw.lane ?? raw.laneName ?? null);
+  const cardId = progressTextOrNull(raw.cardId ?? raw.card_id ?? null);
+  return lane || cardId ? {lane, cardId} : null;
+}
+
+// Null-safe mapping of one bridge/collector progress event. Unknown types,
+// malformed objects and events without a positive integer seq map to null.
+export function mapProgressEvent(value: unknown): ProgressEvent | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const type = typeof raw.type === 'string' ? raw.type.trim() : '';
+  if (!(PROGRESS_EVENT_TYPES as readonly string[]).includes(type)) return null;
+  const seqRaw = Number(raw.seq);
+  if (!Number.isSafeInteger(seqRaw) || seqRaw <= 0) return null;
+  const seq = seqRaw;
+  const id = progressTextOrNull(raw.id) ?? `evt_${seq}`;
+  const waitedRaw = Number(raw.waitedMs);
+  const waitedMs =
+    raw.waitedMs !== null && raw.waitedMs !== undefined && raw.waitedMs !== '' &&
+    Number.isFinite(waitedRaw) && waitedRaw >= 0
+      ? Math.floor(waitedRaw)
+      : null;
+  return {
+    id,
+    seq,
+    type: type as ProgressEventType,
+    at: progressTextOrNull(raw.at),
+    lane: normalizeLane(raw.lane),
+    cardId: progressTextOrNull(raw.cardId),
+    state: progressTextOrNull(raw.state),
+    reason: progressTextOrNull(raw.reason),
+    classification: progressTextOrNull(raw.classification),
+    resolution: progressTextOrNull(raw.resolution),
+    waitedMs,
+    blockedBy: mapBlockedBy(raw.blockedBy),
+    scope: progressTextOrNull(raw.scope),
+    project: progressTextOrNull(raw.project),
+  };
+}
+
+// Maps an event array null-safely: skips malformed/unknown entries, dedupes by
+// id (first occurrence wins), preserves input order and caps to the newest 500.
+export function mapProgressEvents(value: unknown): ProgressEvent[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: ProgressEvent[] = [];
+  for (const entry of value) {
+    const event = mapProgressEvent(entry);
+    if (!event || seen.has(event.id)) continue;
+    seen.add(event.id);
+    out.push(event);
+  }
+  return out.length > MAX_PROGRESS_EVENTS ? out.slice(-MAX_PROGRESS_EVENTS) : out;
+}
+
+// Null-safe mapping of the collector snapshot's `bridgeHeartbeat`; never guessed.
+export function mapBridgeHeartbeat(value: unknown): BridgeHeartbeat | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const at = typeof raw.at === 'string' && raw.at.trim() ? raw.at : null;
+  const intervalMs = finiteNumber(raw.intervalMs);
+  const ageSec = finiteNumber(raw.ageSec);
+  if (!at || intervalMs === null || intervalMs <= 0 || ageSec === null || ageSec < 0) return null;
+  const lanes: LaneId[] = [];
+  if (Array.isArray(raw.lanes)) {
+    for (const entry of raw.lanes) {
+      const lane = normalizeLane(entry);
+      if (lane && !lanes.includes(lane)) lanes.push(lane);
+    }
+  }
+  return {
+    at,
+    ageSec: Math.max(0, Math.round(ageSec)),
+    alive: raw.alive === true,
+    intervalMs: Math.floor(intervalMs),
+    lanes,
+  };
+}
+
 function mapSession(raw: Record<string, unknown>): AgentSession {
   const tokens = raw.tokens && typeof raw.tokens === 'object'
     ? (raw.tokens as Record<string, unknown>)
@@ -728,6 +833,9 @@ export function applyCollectorSnapshot(base: AgentDeckSnapshot, collector: Colle
     sankeyFlows: mapSankeyFlows(collector.sankeyFlows),
     hosts: [],
     collectorDiagnostics: undefined,
+    // Live progress log + bridge heartbeat replace any demo values entirely.
+    progressEvents: mapProgressEvents(collector.progressEvents),
+    bridgeHeartbeat: mapBridgeHeartbeat(collector.bridgeHeartbeat),
     totals: {
       today: {
         tokens: collector.totals.tokensToday,

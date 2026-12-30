@@ -85,7 +85,9 @@ test('part2_live_snapshot_has_lane_tags_lane_counts_failures_and_no_demo_badge_n
     Date.parse('2026-12-30T16:42:00.000Z')
   );
   assert.notEqual(countOpenInboxItems(inbox), 6, 'cleanup: live needs-me badge must not show demo count 6');
-  assert.equal(inbox.filter((i) => i.category === 'failure').length, 3);
+  // Current-day failures only; yesterday's side-timeout stays in failure history, not needs-me.
+  assert.equal(inbox.filter((i) => i.category === 'failure').length, 2);
+  assert.equal(inbox.some((i) => i.category === 'failure' && i.cardId === 'side-timeout'), false);
   assert.equal(inbox.filter((i) => i.category === 'stop-file' && i.lane === 'side').length, 1);
   assert.ok(inbox.some((i) => i.category === 'failure' && i.reason === 'token-budget-exceeded'));
 });

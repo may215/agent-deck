@@ -692,7 +692,12 @@ function deriveProjectAlerts({ cards, counts, stopGlobal, stopLanes, silentMinut
         since: card.updatedAt ?? null,
       });
     }
-    if (card.status === 'done' && card.verified !== true) {
+    const explicitlyUnverified =
+      card.verified === false ||
+      (card.verification &&
+        typeof card.verification === 'object' &&
+        card.verification.status === 'unverified');
+    if (card.status === 'done' && explicitlyUnverified) {
       alerts.push({
         id: `unverified-${card.id}`,
         severity: 'warning',

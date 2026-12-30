@@ -1,11 +1,13 @@
 # Agent Deck Collector
 Local read-only Node collector. Zero dependencies, Node 20+.
+Collector `1.2.0` adds immediate progress events over SSE, stream heartbeat, reconnect without duplicates (`Last-Event-ID`/`since`) and `/api/events` replay; see "Progress events + heartbeat" below.
 
 ```bash
 AGENT_DECK_QUEUE_DIR=/path/to/queue npm start
 # http://127.0.0.1:4311/health
 # http://127.0.0.1:4311/api/snapshot
-# http://127.0.0.1:4311/api/stream  (SSE, emits only on change)
+# http://127.0.0.1:4311/api/stream  (SSE, emits only on change + immediate progress push)
+# http://127.0.0.1:4311/api/events?since=<seq>  (progress event replay)
 npm test
 ```
 Queue directory contract: `queue.json` ({cards:[{id,title,status,tokens,costUsd,verified,lastActivityAt,updatedAt}]}), optional `reports/`, optional `STOP` file. Optional `AGENT_DECK_STATUS_FILE` JSON with sessions. Binds 127.0.0.1; non-localhost requires `AGENT_DECK_TOKEN`. Secrets redacted. Never writes to the queue.
@@ -127,6 +129,50 @@ Snapshot changes when (and only when) at least one valid host is configured:
 - Redaction extends the existing `redact()` (API keys/tokens/passwords,
   `Bearer ...`, `sk-...`, `ghp_...`, JWT, URL `user:pass@`); remote errors are
   capped at ~200 characters.
+
+## Progress events + heartbeat (read-only bridge artifacts, immediate SSE)
+
+The collector reads the bridge's fixed safe artifacts from `queueDir` (the
+bridge directory) and pushes them immediately instead of sampling:
+
+- `progress-events.jsonl` — append-only JSONL written by the bridge
+  (`{id, seq, type, at, lane, cardId, state, reason, classification,
+  resolution, waitedMs, blockedBy, scope, project}`, types `card_started`,
+  `card_done`, `card_failed`, `card_stuck`, `queue_empty`, `stop`,
+  `disconnect`). Missing/empty/malformed/oversized (> **2 MiB**) files and
+  symlinks/non-regular files are ignored; lines are deduped by `id`, ordered
+  by `seq`, capped to the newest **500** and all text is redacted.
+- `progress-heartbeat.json` — `{at, pid, intervalMs, lanes}` written by the
+  bridge. Missing/malformed/oversized/symlink -> `null` (never guessed).
+
+Additive snapshot fields (existing fields/counts untouched):
+
+- `progressEvents`: array of normalized events (always an array, `[]` when
+  the log is missing).
+- `bridgeHeartbeat`: `{at, ageSec, alive, intervalMs, lanes}` or `null`.
+  `alive` is `false` once the age exceeds `max(2 * intervalMs, 30s)`.
+
+Server behavior:
+
+- **Immediate push**: while SSE clients are connected the server watches the
+  event log every `AGENT_DECK_EVENT_WATCH_MS` (default 250ms, clamped
+  50..60000). Each new event is broadcast as `event: progress` with
+  `id: <event id>` and `data: {"event": ...}` followed immediately by a fresh
+  `event: snapshot` (signature dedupe still applies, so unchanged snapshots
+  are never resent). The 5s snapshot poll (`AGENT_DECK_POLL_MS`) stays as the
+  fallback for non-event changes.
+- **Heartbeat**: the SSE stream sends `: heartbeat <at>` comments every
+  `AGENT_DECK_SSE_HEARTBEAT_MS` (default 15000ms) so clients can detect dead
+  streams; heartbeats never trigger snapshots and the changing `ageSec` is
+  masked in the snapshot signature so idle streams stay quiet.
+- **Reconnect without duplicates**: `/api/stream` accepts `Last-Event-ID`
+  (header wins, `evt_<seq>` or `<seq>`) and `?since=<seq>`, sends the initial
+  snapshot, then replays only events with `seq > since` as `event: progress`
+  (with ids); events already sent to the same client are never resent.
+- **`GET /api/events?since=<seq>`** (same auth as `/api/*`, read-only) returns
+  `{events, latestSeq}`; without `since` it returns the newest events.
+- Secrets are redacted in events, SSE frames and snapshots; event ids never
+  contain raw payloads.
 
 ## Failure triage state (read-only bridge artifacts)
 

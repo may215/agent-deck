@@ -166,6 +166,7 @@ export function AgentCommMap({
       : reducedMotion
       ? t.commReducedLabel
       : t.commMapSubtitle;
+  const topologyEmpty = !mainSession && !sub1 && !sub2 && snapshot.cards.length === 0;
 
   return (
     <GlassCard className="p-5 sm:p-6 flex flex-col gap-4 overflow-hidden">
@@ -191,7 +192,24 @@ export function AgentCommMap({
       </div>
 
       {/* Responsive Topology Canvas (fixed LTR coordinate space, localized labels) */}
-      <div dir="ltr" className="relative w-full overflow-x-auto pb-1">
+      {topologyEmpty ? (
+        <div
+          data-comm-empty="true"
+          className="flex flex-col items-center justify-center gap-1.5 py-6 text-center rounded-xl border border-[var(--surface-divider)]"
+        >
+          <GitBranch className="h-5 w-5 text-slate-400 dark:text-slate-500" aria-hidden="true" />
+          <p className="text-sm leading-5 font-medium text-slate-700 dark:text-slate-200">
+            {t.commMapEmpty}
+          </p>
+        </div>
+      ) : (
+      <div
+        dir="ltr"
+        role="region"
+        aria-label={t.commMapTitle}
+        tabIndex={0}
+        className="relative w-full overflow-x-auto pb-1 focus-visible:outline-2 focus-visible:outline-indigo-600 rounded-lg"
+      >
         <div className="relative min-w-[740px] h-[270px] mx-auto max-w-[920px]">
           <svg
             viewBox="0 0 880 270"
@@ -449,6 +467,7 @@ export function AgentCommMap({
           </div>
         </div>
       </div>
+      )}
     </GlassCard>
   );
 }

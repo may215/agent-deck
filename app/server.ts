@@ -11,9 +11,57 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const COLLECTOR_URL = (process.env.AGENT_DECK_COLLECTOR_URL || 'http://127.0.0.1:4311').replace(/\/+$/,'');
 const isProduction = process.env.NODE_ENV === 'production';
+const UPSTREAM_TIMEOUT_MS = (() => {
+  const n = Number(process.env.AGENT_DECK_UPSTREAM_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 2500;
+})();
+const UPSTREAM_RETRIES = (() => {
+  const n = Number(process.env.AGENT_DECK_UPSTREAM_RETRIES);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1;
+})();
+const UPSTREAM_RETRY_DELAY_MS = (() => {
+  const n = Number(process.env.AGENT_DECK_UPSTREAM_RETRY_DELAY_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 150;
+})();
 
 async function startServer() {
   const app = express();
+  // Last successful collector snapshot. While the collector is down/restarting
+  // the proxy serves this cache marked stale instead of surfacing HTTP 502, so
+  // the deck keeps showing old data explicitly labeled as stale.
+  let lastGoodSnapshot: {body: Record<string, unknown>; cachedAt: number} | null = null;
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  // Preserves the exact query string (e.g. `?since=12`) when proxying to the collector.
+  const forwardQuery = (url: string | undefined): string => {
+    const raw = url ?? '';
+    const q = raw.indexOf('?');
+    return q >= 0 ? raw.slice(q) : '';
+  };
+  const optionalAuthHeader = (req: express.Request): Record<string, string> => {
+    const auth = req.headers.authorization;
+    return typeof auth === 'string' && auth.trim() ? {Authorization: auth} : {};
+  };
+  async function fetchCollectorJson(
+    pathname: string,
+    extraHeaders: Record<string, string> = {}
+  ): Promise<{status: number; body: any}> {
+    let lastError: unknown = new Error('collector unreachable');
+    for (let attempt = 0; attempt <= UPSTREAM_RETRIES; attempt++) {
+      try {
+        const r = await fetch(COLLECTOR_URL + pathname, {
+          headers: {Accept: 'application/json', ...extraHeaders},
+          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        });
+        const body = await r.json().catch(() => null);
+        if (r.ok && body && typeof body === 'object') return {status: r.status, body};
+        lastError = new Error(`collector returned HTTP ${r.status}`);
+      } catch (err) {
+        lastError = err;
+      }
+      if (attempt < UPSTREAM_RETRIES) await wait(UPSTREAM_RETRY_DELAY_MS);
+    }
+    throw lastError instanceof Error ? lastError : new Error('collector unreachable');
+  }
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(express.json({limit: '64kb'}));
@@ -42,17 +90,73 @@ async function startServer() {
     });
   });
 
-  app.get('/api/snapshot', async (_req,res)=>{try{const r=await fetch(COLLECTOR_URL+'/api/snapshot');res.status(r.status).json(await r.json());}catch{res.status(502).json({error:'collector unreachable'});}});
-  app.get('/api/collector-health', async (_req,res)=>{try{const r=await fetch(COLLECTOR_URL+'/health');res.status(r.status).json(await r.json());}catch{res.status(502).json({error:'collector unreachable'});}});
+  app.get('/api/snapshot', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const upstream = await fetchCollectorJson('/api/snapshot');
+      lastGoodSnapshot = {body: upstream.body, cachedAt: Date.now()};
+      res.setHeader('X-Collector-Stale', 'false');
+      res.status(200).json(upstream.body);
+    } catch {
+      res.setHeader('X-Collector-Stale', 'true');
+      if (lastGoodSnapshot) {
+        const ageMs = Math.max(0, Date.now() - lastGoodSnapshot.cachedAt);
+        res.setHeader('X-Collector-Cache-Age-Ms', String(ageMs));
+        res.status(200).json({
+          ...lastGoodSnapshot.body,
+          stale: true,
+          staleReason: 'collector unreachable',
+          staleCachedAt: new Date(lastGoodSnapshot.cachedAt).toISOString(),
+        });
+        return;
+      }
+      res.status(502).json({error: 'collector unreachable', retryable: true});
+    }
+  });
+  app.get('/api/collector-health', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const upstream = await fetchCollectorJson('/health');
+      res.status(200).json(upstream.body);
+    } catch {
+      res.status(502).json({
+        status: 'unreachable',
+        error: 'collector unreachable',
+        cachedSnapshotAvailable: Boolean(lastGoodSnapshot),
+      });
+    }
+  });
+  // Read-only proxy for the collector's progress event log (`GET /api/events?since=<seq>`).
+  // Query string is forwarded unchanged; only GET is exposed.
+  app.get('/api/events', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const upstream = await fetchCollectorJson(
+        '/api/events' + forwardQuery(req.url),
+        optionalAuthHeader(req)
+      );
+      res.status(200).json(upstream.body);
+    } catch {
+      res.status(502).json({error: 'collector unreachable', retryable: true});
+    }
+  });
   // Proxy the collector's SSE stream so same-origin clients can subscribe to live updates.
-  app.get('/api/stream', async (_req, res) => {
+  // Query string (`since`) and `Last-Event-ID` are forwarded so reconnect replay works;
+  // progress/snapshot/heartbeat/comment bytes are streamed through unchanged.
+  app.get('/api/stream', async (req, res) => {
     const controller = new AbortController();
     const abortUpstream = () => controller.abort();
     res.on('close', abortUpstream);
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     try {
-      const upstream = await fetch(COLLECTOR_URL + '/api/stream', {
-        headers: {Accept: 'text/event-stream'},
+      const upstreamHeaders: Record<string, string> = {Accept: 'text/event-stream'};
+      const lastEventId = req.headers['last-event-id'];
+      if (typeof lastEventId === 'string' && lastEventId.trim()) {
+        upstreamHeaders['Last-Event-ID'] = lastEventId.trim();
+      }
+      Object.assign(upstreamHeaders, optionalAuthHeader(req));
+      const upstream = await fetch(COLLECTOR_URL + '/api/stream' + forwardQuery(req.url), {
+        headers: upstreamHeaders,
         signal: controller.signal,
       });
       if (!upstream.ok || !upstream.body) {

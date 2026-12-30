@@ -32,6 +32,23 @@ test('alerts: STOP, needs-decision, unverified, silent', async () => {
   assert.deepEqual(kinds, ['needs-decision', 'silent-card', 'stop', 'unverified-done']);
 });
 
+test('default done card without explicit verification is not flagged unverified-done', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-default-done-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({
+      cards: [
+        { id: 'default-done', title: 'Done default', status: 'done' },
+        { id: 'explicit-done', title: 'Done explicit false', status: 'done', verified: false },
+      ],
+    }));
+    const snap = await collectSnapshot({ queueDir: dir, now, statusFile: null });
+    assert.ok(!snap.alerts.some((a) => a.kind === 'unverified-done' && a.cardId === 'default-done'));
+    assert.ok(snap.alerts.some((a) => a.kind === 'unverified-done' && a.cardId === 'explicit-done'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('totals reconcile and cost per completed card divides by completed', async () => {
   const snap = await collectSnapshot({ queueDir, now });
   assert.equal(snap.totals.tokensToday, 371000);
@@ -413,7 +430,7 @@ test('SSE stream sends the initial snapshot, stays quiet on unchanged polls, and
 test('modelSwitches: cards and sessions map modelSwitches/modelHistory with redaction, missing -> null, empty -> []', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agent-deck-modelswitches-'));
   try {
-    const secret = 'sk-test1234567890abcdefgh';
+    const secret = 'sk-test1234567890abcdefgh'; // gitleaks:allow
     await writeFile(join(dir, 'queue.json'), JSON.stringify({
       cards: [
         {

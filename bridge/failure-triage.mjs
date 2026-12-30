@@ -31,6 +31,7 @@ export const DEFAULT_FAILURE_TRIAGE_CONFIG = Object.freeze({
   minChildBudget: 50000,
   maxSplitDepth: 2,
   splitCount: 2,
+  observedInputFloor: true,
 });
 
 const CARD_ID_RE = /^[a-z0-9][a-z0-9-]{2,60}$/;
@@ -82,6 +83,7 @@ export function normalizeFailureTriageConfig(raw, env = {}) {
     minChildBudget: positiveInt(obj.minChildBudget, DEFAULT_FAILURE_TRIAGE_CONFIG.minChildBudget, { min: 1 }),
     maxSplitDepth: nonNegativeInt(obj.maxSplitDepth, DEFAULT_FAILURE_TRIAGE_CONFIG.maxSplitDepth, { max: 5 }),
     splitCount: positiveInt(obj.splitCount, DEFAULT_FAILURE_TRIAGE_CONFIG.splitCount, { min: 2, max: 4 }),
+    observedInputFloor: obj.observedInputFloor === undefined ? true : obj.observedInputFloor === true,
   };
 }
 
@@ -170,6 +172,18 @@ export function splitBudgetCard(card, config = {}, options = {}) {
     return { ok: false, reason: 'min_child_budget', parent_budget: parentBudget, child_budget: half, min_child_budget: t.minChildBudget, children: [] };
   }
   const childBudget = Math.max(t.minChildBudget, half);
+  const observedRaw = Number(options.observedInputTokens);
+  const observedInputTokens = Number.isFinite(observedRaw) && observedRaw > 0 ? Math.floor(observedRaw) : 0;
+  if (t.observedInputFloor && observedInputTokens > 0 && childBudget <= observedInputTokens) {
+    return {
+      ok: false,
+      reason: 'child_budget_below_observed_input',
+      parent_budget: parentBudget,
+      child_budget: childBudget,
+      observed_input_tokens: observedInputTokens,
+      children: [],
+    };
+  }
   const count = t.splitCount;
   const base = splitBaseId(card.id, String(`-s${count}`).length);
   if (!base) return { ok: false, reason: 'invalid_card_id', children: [] };
@@ -209,6 +223,22 @@ export function splitBudgetCard(card, config = {}, options = {}) {
   };
 }
 
+export function observedInputTokensFromResult(result) {
+  if (!isPlainObject(result)) return 0;
+  const candidates = [
+    result?.tokens?.input,
+    result?.tokens?.cumulative_input,
+    result?.input_tokens,
+    result?.cumulative_input_tokens,
+    result?.usage?.input_tokens,
+  ];
+  for (const c of candidates) {
+    const n = Number(c);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  }
+  return 0;
+}
+
 function sanitizeEvidence(raw, filters = {}) {
   const maxErrorChars = positiveInt(filters.maxErrorChars, DEFAULT_MAX_ERROR_CHARS, { min: 40 });
   const src = isPlainObject(raw) ? raw : {};
@@ -228,6 +258,12 @@ function sanitizeEvidence(raw, filters = {}) {
   };
   if (typeof src.last_failed_at === 'string') out.last_failed_at = short(src.last_failed_at, 40);
   if (typeof src.next_attempt_at === 'string') out.next_attempt_at = short(src.next_attempt_at, 40);
+  if (Number.isFinite(Number(src.observed_input_tokens)) && Number(src.observed_input_tokens) > 0) {
+    out.observed_input_tokens = Math.floor(Number(src.observed_input_tokens));
+  }
+  if (Number.isFinite(Number(src.child_budget)) && Number(src.child_budget) > 0) {
+    out.child_budget = Math.floor(Number(src.child_budget));
+  }
   return out;
 }
 
@@ -621,7 +657,8 @@ export function triageFailure({
   // Budget: split deterministically, or park with evidence when floors hit.
   let splitInfo = null;
   if (classification === 'budget') {
-    splitInfo = splitBudgetCard(card, config, { filters });
+    const observedInputTokens = t.observedInputFloor ? observedInputTokensFromResult(result) : 0;
+    splitInfo = splitBudgetCard(card, config, { filters, observedInputTokens });
     if (splitInfo.ok) {
       const appended = appendChildrenToQueue(queueFile, splitInfo.children);
       const childIds = splitInfo.children.map((c) => c.id);
@@ -691,6 +728,10 @@ export function triageFailure({
   }
   const ref = auditRef(laneName, card.id, 'parked', at);
   const evidence = baseEvidence(ref);
+  if (classification === 'budget' && splitInfo && !splitInfo.ok) {
+    if (splitInfo.observed_input_tokens) evidence.observed_input_tokens = splitInfo.observed_input_tokens;
+    if (splitInfo.child_budget) evidence.child_budget = splitInfo.child_budget;
+  }
   recordFailureAudit(bridgeDir, {
     at,
     event: 'parked',

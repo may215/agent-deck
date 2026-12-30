@@ -1,12 +1,17 @@
+import {useState} from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Cpu,
   Database,
   GitBranch,
   HardDrive,
+  Info,
   Lock,
   PauseCircle,
   Server,
@@ -14,7 +19,13 @@ import {
   Terminal,
 } from 'lucide-react';
 import type {Locale, TranslationDict} from '../i18n/translations.ts';
-import type {AgentDeckSnapshot, AgentSession, DeckCard} from '../types/snapshot.ts';
+import type {
+  AgentDeckSnapshot,
+  AgentSession,
+  DeckCard,
+  ProgressEvent,
+  ProgressEventType,
+} from '../types/snapshot.ts';
 import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/format.ts';
 import {
   getHostDisplayName,
@@ -30,6 +41,13 @@ import {
   isLaneStuck,
 } from '../lib/queueCounts.ts';
 import {countTodayFailures} from '../lib/failures.ts';
+import {
+  LESSONS,
+  getLessonFix,
+  getLessonPreventionRule,
+  getLessonRootCause,
+  getLessonTitle,
+} from '../data/lessons.ts';
 import {
   AnimatedNumber,
   GlassCard,
@@ -52,6 +70,62 @@ interface OverviewScreenProps {
   t: TranslationDict;
 }
 
+export const MAX_COLLAPSED_ALERTS = 3;
+
+export function getVisibleAlerts<T>(alerts: T[], expanded: boolean): T[] {
+  return expanded ? alerts : alerts.slice(0, MAX_COLLAPSED_ALERTS);
+}
+
+// Localized label for a bridge progress event type.
+export function getProgressEventTypeLabel(type: ProgressEventType, t: TranslationDict): string {
+  switch (type) {
+    case 'card_started':
+      return t.progressEventStarted;
+    case 'card_done':
+      return t.progressEventDone;
+    case 'card_failed':
+      return t.progressEventFailed;
+    case 'card_stuck':
+      return t.progressEventStuck;
+    case 'queue_empty':
+      return t.progressEventQueueEmpty;
+    case 'stop':
+      return t.progressEventStop;
+    case 'disconnect':
+      return t.progressEventDisconnect;
+    default:
+      return String(type);
+  }
+}
+
+function formatProgressTime(at: string | null): string {
+  if (!at) return '—';
+  const ms = Date.parse(at);
+  if (!Number.isFinite(ms)) return at;
+  return new Date(ms).toISOString().slice(11, 19);
+}
+
+function progressTypeBadgeClass(type: ProgressEventType): string {
+  if (type === 'card_done') return 'bg-emerald-500/15 border-emerald-500/40 text-emerald-900 dark:text-emerald-100';
+  if (type === 'card_failed') return 'bg-red-500/15 border-red-500/40 text-red-900 dark:text-red-100';
+  if (type === 'card_stuck' || type === 'stop' || type === 'disconnect') {
+    return 'bg-amber-500/15 border-amber-500/40 text-amber-950 dark:text-amber-100';
+  }
+  return 'bg-indigo-500/15 border-indigo-500/35 text-indigo-900 dark:text-indigo-100';
+}
+
+function progressEventDetail(event: ProgressEvent, t: TranslationDict): string | null {
+  const parts: string[] = [];
+  if (event.reason) parts.push(`${t.progressEventReasonLabel}: ${event.reason}`);
+  if (event.classification) parts.push(event.classification);
+  if (event.resolution) parts.push(event.resolution);
+  if (typeof event.waitedMs === 'number' && Number.isFinite(event.waitedMs)) {
+    parts.push(`${Math.round(event.waitedMs / 1000)}${t.secondsUnit}`);
+  }
+  if (event.blockedBy?.cardId) parts.push(event.blockedBy.cardId);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 export function OverviewScreen({
   snapshot,
   locale,
@@ -64,6 +138,10 @@ export function OverviewScreen({
   t,
 }: OverviewScreenProps) {
   const {health, cards, sessions, alerts, totals} = snapshot;
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const visibleAlerts = getVisibleAlerts(alerts, alertsExpanded);
+  const hasMoreAlerts = alerts.length > MAX_COLLAPSED_ALERTS;
+  const overviewIsEmpty = cards.length === 0 && sessions.length === 0;
   const numLocale = locale === 'he' ? 'he-IL' : 'en-US';
   const queueCounts = deriveQueueCountsFromCards(cards);
   const laneCounts = deriveSnapshotLaneCounts(snapshot);
@@ -89,6 +167,8 @@ export function OverviewScreen({
   const hosts = snapshot.hosts ?? [];
   const staleHosts = getStaleHosts(snapshot);
   const diag = snapshot.collectorDiagnostics;
+  const progressEvents: ProgressEvent[] = snapshot.progressEvents ?? [];
+  const bridgeHeartbeat = snapshot.bridgeHeartbeat ?? null;
 
   const runningActiveTokens = runningCard?.tokens
     ? (runningCard.tokens.input ?? 0) +
@@ -99,7 +179,7 @@ export function OverviewScreen({
   return (
     <div className="grid grid-cols-4 lg:grid-cols-12 gap-4 lg:gap-6">
       {/* Row 1: Health Strip & Always-Visible Queue Counts (Done/Total) */}
-      <GlassCard className="col-span-4 lg:col-span-12 p-4 sm:p-5">
+      <GlassCard className="col-span-4 lg:col-span-12 p-4 sm:p-5" data-overview-health="true">
         <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
           {/* System Health Signals */}
           <div className="flex flex-wrap items-center gap-3 sm:gap-4">
@@ -195,12 +275,31 @@ export function OverviewScreen({
         </div>
       </GlassCard>
 
+      {overviewIsEmpty && (
+        <GlassCard
+          className="col-span-4 lg:col-span-12 p-4 sm:p-5"
+          data-overview-empty="true"
+        >
+          <div role="status" className="flex items-start gap-3">
+            <Info className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm leading-5 font-bold text-slate-900 dark:text-white">
+                {t.overviewEmptyTitle}
+              </p>
+              <p className="text-xs leading-4 text-slate-600 dark:text-slate-300">
+                {t.overviewEmptyDesc}
+              </p>
+            </div>
+          </div>
+        </GlassCard>
+      )}
+
       {/* Row 2 Start: Primary Focal Anchor — Now Running Card (8 cols) */}
       <GlassCard
         interactive
         running={Boolean(runningCard) && !isStale && !animationsPaused}
         thinking={Boolean(runningCard) && !isStale && !animationsPaused}
-        className="col-span-4 lg:col-span-8 p-5 sm:p-6 flex flex-col justify-between gap-5"
+        className="col-span-4 lg:col-span-8 p-4 sm:p-5 flex flex-col gap-4"
       >
         {runningCard ? (
           <>
@@ -235,7 +334,7 @@ export function OverviewScreen({
                     )}
                   </div>
                 </div>
-                <h2 className="text-2xl leading-8 font-bold text-slate-900 dark:text-white text-balance">
+                <h2 className="text-xl leading-7 sm:text-2xl sm:leading-8 font-bold text-slate-900 dark:text-white text-balance">
                   {runningCard.title}
                 </h2>
                 <p className="text-sm leading-5 text-slate-700 dark:text-slate-200 flex items-center gap-2">
@@ -295,7 +394,7 @@ export function OverviewScreen({
             </div>
 
             {/* Exact Token Breakdown & Cost */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-3 border-t border-[var(--surface-divider)]">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 pt-3 border-t border-[var(--surface-divider)]">
               <div>
                 <span className="text-xs leading-4 text-slate-500 dark:text-slate-400 block">
                   {t.tokensInput}
@@ -361,68 +460,126 @@ export function OverviewScreen({
             </div>
           </>
         ) : (
-          <div className="py-12 text-center text-sm leading-5 text-slate-600 dark:text-slate-300">
-            {t.noRunningCard}
+          <div
+            data-overview-empty-state="running"
+            className="flex flex-col items-center justify-center gap-1.5 py-4 text-center"
+          >
+            <CheckCircle2 className="h-6 w-6 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <p className="text-sm leading-5 font-bold text-slate-900 dark:text-white">
+              {t.noRunningCard}
+            </p>
+            <p className="text-xs leading-4 text-slate-600 dark:text-slate-300 max-w-md">
+              {t.noRunningCardDesc}
+            </p>
           </div>
         )}
       </GlassCard>
 
-      {/* Row 2 End: Active Alerts (4 cols) */}
-      <GlassCard className="col-span-4 lg:col-span-4 p-5 sm:p-6 flex flex-col gap-4">
+      {/* Row 2 End: Compact Active Alerts (max 3 collapsed, expandable) */}
+      <GlassCard
+        className="col-span-4 lg:col-span-4 p-4 sm:p-5 flex flex-col gap-3"
+        data-overview-alerts="true"
+      >
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white">
-            {t.alertsTitle}
-          </h2>
-          <span className="text-xs leading-4 font-mono tabular-nums text-slate-600 dark:text-slate-300">
-            {alerts.length}
-          </span>
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white">
+              {t.alertsTitle}
+            </h2>
+            <span
+              data-overview-alert-count={alerts.length}
+              className="px-2 py-0.5 rounded-full text-xs leading-4 font-mono font-bold tabular-nums bg-amber-500/15 border border-amber-500/35 text-amber-950 dark:text-amber-100"
+            >
+              {alerts.length}
+            </span>
+          </div>
+          {hasMoreAlerts && (
+            <button
+              type="button"
+              onClick={() => setAlertsExpanded((prev) => !prev)}
+              aria-expanded={alertsExpanded}
+              aria-controls="overview-alerts-list"
+              data-overview-alerts-toggle="true"
+              className="min-h-[44px] -my-2 px-2 inline-flex items-center gap-1 rounded-lg text-xs leading-4 font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 focus-visible:outline-2 focus-visible:outline-indigo-600 transition shrink-0"
+            >
+              <span>
+                {alertsExpanded
+                  ? t.collapseAlerts
+                  : t.showAllAlerts.replace('{count}', String(alerts.length))}
+              </span>
+              {alertsExpanded ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          )}
         </div>
 
         {alerts.length === 0 ? (
-          <p className="text-sm leading-5 text-slate-600 dark:text-slate-300 py-6">{t.noAlerts}</p>
+          <div
+            data-overview-empty-state="alerts"
+            className="flex flex-col items-center justify-center gap-1.5 py-5 text-center"
+          >
+            <ShieldCheck className="h-5 w-5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <p className="text-sm leading-5 font-medium text-slate-700 dark:text-slate-200">
+              {t.noAlerts}
+            </p>
+          </div>
         ) : (
-          <div className="flex flex-col gap-3">
-            {alerts.map((alert) => {
+          <div
+            id="overview-alerts-list"
+            data-alerts-expanded={alertsExpanded ? 'true' : 'false'}
+            tabIndex={alertsExpanded ? 0 : -1}
+            className={[
+              'flex flex-col gap-2 rounded-lg focus-visible:outline-2 focus-visible:outline-indigo-600',
+              alertsExpanded ? 'max-h-[320px] overflow-y-auto pe-1' : '',
+            ].join(' ')}
+          >
+            {visibleAlerts.map((alert) => {
               const titleText =
-                alert.kind === 'parked-decision' ? t.alertParkedTitle : t.alertUnverifiedTitle;
+                alert.kind === 'parked-decision'
+                  ? t.alertParkedTitle
+                  : alert.kind === 'waiting-stuck'
+                    ? t.alertWaitingTitle
+                    : t.alertUnverifiedTitle;
               const targetCard = cards.find((c) => c.id === alert.cardId) ?? null;
 
               return (
                 <div
                   key={alert.id}
-                  className="rounded-xl p-4 bg-amber-500/10 border border-amber-500/35 flex flex-col gap-2"
+                  data-overview-alert={alert.id}
+                  className="rounded-lg px-3 py-2 bg-amber-500/10 border border-amber-500/35 flex items-start gap-2"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-300 shrink-0" />
-                      <span className="text-xs leading-4 font-bold text-amber-950 dark:text-amber-100 truncate">
-                        {titleText}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onCopy(alert.copyText)}
-                      aria-label={t.copyAlert}
-                      title={t.copyAlert}
-                      className="min-h-[44px] min-w-[44px] -m-2 inline-flex items-center justify-center rounded-lg text-amber-900 dark:text-amber-200 hover:bg-amber-500/15 focus-visible:outline-2 focus-visible:outline-indigo-600 transition shrink-0"
-                    >
-                      <Copy className="h-4 w-4" />
-                    </button>
+                  <AlertTriangle
+                    className="h-4 w-4 mt-0.5 text-amber-700 dark:text-amber-300 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                    <span className="text-xs leading-4 font-bold text-amber-950 dark:text-amber-100 truncate">
+                      {titleText}
+                    </span>
+                    {alert.cardTitle && (
+                      <button
+                        type="button"
+                        onClick={() => targetCard && onSelectCard(targetCard)}
+                        className="text-start text-xs leading-4 font-medium text-slate-900 dark:text-white hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600 rounded truncate"
+                      >
+                        {alert.cardTitle}
+                      </button>
+                    )}
+                    <p className="text-[11px] leading-4 text-slate-700 dark:text-slate-200 line-clamp-2">
+                      {formatMissing(alert.detail)}
+                    </p>
                   </div>
-
-                  {alert.cardTitle && (
-                    <button
-                      type="button"
-                      onClick={() => targetCard && onSelectCard(targetCard)}
-                      className="text-start text-sm leading-5 font-medium text-slate-900 dark:text-white hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600 rounded"
-                    >
-                      {alert.cardTitle}
-                    </button>
-                  )}
-
-                  <p className="text-xs leading-4 text-slate-700 dark:text-slate-200">
-                    {formatMissing(alert.detail)}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onCopy(alert.copyText)}
+                    aria-label={t.copyAlert}
+                    title={t.copyAlert}
+                    className="min-h-[44px] min-w-[44px] -m-2 inline-flex items-center justify-center rounded-lg text-amber-900 dark:text-amber-200 hover:bg-amber-500/15 focus-visible:outline-2 focus-visible:outline-indigo-600 transition shrink-0"
+                  >
+                    <Copy className="h-4 w-4" aria-hidden="true" />
+                  </button>
                 </div>
               );
             })}
@@ -431,7 +588,7 @@ export function OverviewScreen({
       </GlassCard>
 
       {/* Row 2.5: Live Agent Communication Map (12 cols) */}
-      <div className="col-span-4 lg:col-span-12">
+      <div className="col-span-4 lg:col-span-12" data-overview-comm-map="true">
         <AgentCommMap
           snapshot={snapshot}
           animationsPaused={animationsPaused}
@@ -441,6 +598,125 @@ export function OverviewScreen({
           t={t}
         />
       </div>
+
+      {/* Live progress event log + bridge heartbeat (Card 19) */}
+      <GlassCard
+        className="col-span-4 lg:col-span-12 p-4 sm:p-5 flex flex-col gap-4"
+        data-progress-events="true"
+        role="region"
+        aria-label={t.progressEventsAriaLabel}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <Terminal className="h-5 w-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white">
+                {t.progressEventsTitle}
+              </h2>
+              <span
+                data-progress-events-count={progressEvents.length}
+                className="px-2 py-0.5 rounded-full text-xs leading-4 font-mono font-bold tabular-nums bg-indigo-500/15 border border-indigo-500/35 text-indigo-900 dark:text-indigo-100"
+              >
+                {progressEvents.length}
+              </span>
+            </div>
+            <p className="text-xs leading-4 text-slate-600 dark:text-slate-300">
+              {t.progressEventsSubtitle}
+            </p>
+          </div>
+          <div
+            data-bridge-heartbeat={bridgeHeartbeat ? (bridgeHeartbeat.alive ? 'alive' : 'stale') : 'missing'}
+            role="status"
+            aria-live="polite"
+            aria-label={t.progressHeartbeatLabel}
+            className={[
+              'inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs leading-4 font-bold border',
+              bridgeHeartbeat
+                ? bridgeHeartbeat.alive
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-900 dark:text-emerald-100'
+                  : 'bg-amber-500/15 border-amber-500/40 text-amber-950 dark:text-amber-100'
+                : 'bg-slate-500/10 border-[var(--surface-divider)] text-slate-600 dark:text-slate-300',
+            ].join(' ')}
+          >
+            <span>
+              {t.progressHeartbeatLabel}:{' '}
+              {bridgeHeartbeat
+                ? bridgeHeartbeat.alive
+                  ? t.progressHeartbeatAlive
+                  : t.progressHeartbeatStale
+                : t.progressHeartbeatMissing}
+            </span>
+            {bridgeHeartbeat && (
+              <span className="font-mono tabular-nums">
+                {bridgeHeartbeat.ageSec}
+                {t.secondsUnit}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {progressEvents.length === 0 ? (
+          <div
+            data-progress-events-empty="true"
+            className="rounded-xl p-4 border border-[var(--surface-divider)] text-center text-sm leading-5 text-slate-600 dark:text-slate-300"
+          >
+            {t.progressEventsEmpty}
+          </div>
+        ) : (
+          <ul
+            aria-label={t.progressEventsAriaLabel}
+            className="grid grid-cols-1 lg:grid-cols-2 gap-3 list-none p-0 m-0"
+          >
+            {progressEvents.map((event) => {
+              const typeLabel = getProgressEventTypeLabel(event.type, t);
+              const detail = progressEventDetail(event, t);
+              return (
+                <li
+                  key={event.id}
+                  data-progress-event={event.id}
+                  data-event-type={event.type}
+                  className="rounded-xl p-3.5 border border-[var(--surface-divider)] bg-indigo-500/5 flex flex-col gap-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        data-event-type-label={event.type}
+                        className={[
+                          'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] leading-4 font-bold border',
+                          progressTypeBadgeClass(event.type),
+                        ].join(' ')}
+                      >
+                        {typeLabel}
+                      </span>
+                      {event.cardId && (
+                        <span className="text-xs leading-4 font-mono text-slate-800 dark:text-slate-100">
+                          {t.progressEventCardLabel}: {event.cardId}
+                        </span>
+                      )}
+                      {event.lane && (
+                        <span className="text-xs leading-4 text-slate-600 dark:text-slate-300">
+                          {t.progressEventLaneLabel}: {getLaneDisplayLabel(event.lane, t)}
+                        </span>
+                      )}
+                    </div>
+                    <time
+                      dateTime={event.at ?? undefined}
+                      className="text-[11px] leading-4 font-mono tabular-nums text-slate-500 dark:text-slate-400"
+                    >
+                      {formatProgressTime(event.at)}
+                    </time>
+                  </div>
+                  {detail && (
+                    <p className="text-xs leading-4 text-slate-600 dark:text-slate-300 m-0 break-words">
+                      {detail}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </GlassCard>
 
       {/* Row 3 Start: Queue, Parked Decision & Verified/Unverified Outcomes (7 cols) */}
       <GlassCard className="col-span-4 lg:col-span-7 p-5 sm:p-6 flex flex-col gap-5">
@@ -523,12 +799,29 @@ export function OverviewScreen({
           )}
         </div>
 
+        {parkedCards.length === 0 && !verifiedCard && !unverifiedCard && (
+          <div
+            data-overview-empty-state="outcomes"
+            className="rounded-xl p-4 border border-[var(--surface-divider)] text-center text-sm leading-5 text-slate-600 dark:text-slate-300"
+          >
+            {t.noOutcomes}
+          </div>
+        )}
+
         {/* Waiting Queue List */}
         <div className="pt-3 border-t border-[var(--surface-divider)] flex flex-col gap-2">
           <div className="flex items-center justify-between text-xs leading-4 text-slate-600 dark:text-slate-300">
             <span className="font-bold">{t.waitingQueuePreview}</span>
             <span className="font-mono tabular-nums">{waitingCards.length}</span>
           </div>
+          {waitingCards.length === 0 ? (
+            <div
+              data-overview-empty-state="waiting"
+              className="py-3 text-center text-sm leading-5 text-slate-600 dark:text-slate-300"
+            >
+              {t.noWaitingCards}
+            </div>
+          ) : (
           <div className="divide-y divide-[var(--surface-divider)]">
             {waitingCards.map((card) => (
               <button
@@ -556,6 +849,7 @@ export function OverviewScreen({
               </button>
             ))}
           </div>
+          )}
         </div>
       </GlassCard>
 
@@ -569,7 +863,20 @@ export function OverviewScreen({
             <GitBranch className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
           </div>
 
-          {mainSession && (
+          {!mainSession ? (
+            <div
+              data-overview-empty-state="sessions"
+              className="flex flex-col items-center justify-center gap-1.5 py-4 text-center"
+            >
+              <GitBranch className="h-5 w-5 text-slate-400 dark:text-slate-500" aria-hidden="true" />
+              <p className="text-sm leading-5 font-bold text-slate-900 dark:text-white">
+                {t.noOverviewSessionsTitle}
+              </p>
+              <p className="text-xs leading-4 text-slate-600 dark:text-slate-300">
+                {t.noOverviewSessionsDesc}
+              </p>
+            </div>
+          ) : (
             <div className="flex flex-col gap-3">
               <div className="rounded-xl p-3.5 border border-[var(--surface-divider)] bg-indigo-500/5 flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
@@ -591,6 +898,11 @@ export function OverviewScreen({
                 </p>
               </div>
 
+              {subagents.length === 0 && (
+                <p className="text-xs leading-4 text-slate-500 dark:text-slate-400">
+                  {t.noSubagents}
+                </p>
+              )}
               <div className="flex flex-col gap-2 ps-4 border-s border-[var(--surface-divider)]">
                 {subagents.map((sub) => (
                   <div
@@ -764,6 +1076,14 @@ export function OverviewScreen({
           </div>
         )}
 
+        {hosts.length === 0 ? (
+          <div
+            data-overview-empty-state="hosts"
+            className="rounded-xl p-4 border border-[var(--surface-divider)] text-center text-sm leading-5 text-slate-600 dark:text-slate-300"
+          >
+            {t.noHosts}
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {hosts.map((host) => {
             const transportLabel =
@@ -808,6 +1128,91 @@ export function OverviewScreen({
             );
           })}
         </div>
+        )}
+      </GlassCard>
+
+      {/* Lessons learned from today's failures with automatic prevention status */}
+      <GlassCard
+        className="col-span-4 lg:col-span-12 p-4 sm:p-5 flex flex-col gap-4"
+        data-overview-lessons="true"
+      >
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <BookOpen className="h-5 w-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+            <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white">
+              {t.lessonsTitle}
+            </h2>
+            <span
+              data-overview-lessons-count={LESSONS.length}
+              className="px-2 py-0.5 rounded-full text-xs leading-4 font-mono font-bold tabular-nums bg-indigo-500/15 border border-indigo-500/35 text-indigo-900 dark:text-indigo-100"
+            >
+              {LESSONS.length}
+            </span>
+          </div>
+          <p className="text-xs leading-4 text-slate-600 dark:text-slate-300">
+            {t.lessonsSubtitle}
+          </p>
+        </div>
+
+        <ul className="grid grid-cols-1 lg:grid-cols-2 gap-3 list-none p-0 m-0">
+          {LESSONS.map((lesson) => {
+            const enforced = lesson.preventionStatus === 'enforced';
+            const statusLabel = enforced ? t.preventionEnforced : t.preventionActive;
+            return (
+              <li
+                key={lesson.id}
+                data-lesson-id={lesson.id}
+                data-prevention-status={lesson.preventionStatus}
+                data-prevention-rule={lesson.preventionRuleId}
+                className="rounded-xl p-3.5 border border-[var(--surface-divider)] bg-indigo-500/5 flex flex-col gap-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <h3 className="text-sm leading-5 font-bold text-slate-900 dark:text-white">
+                    {getLessonTitle(lesson, locale)}
+                  </h3>
+                  <span
+                    data-lesson-prevention-badge="true"
+                    className={[
+                      'shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] leading-4 font-bold border',
+                      enforced
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-900 dark:text-emerald-100'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-950 dark:text-amber-100',
+                    ].join(' ')}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    {statusLabel}
+                  </span>
+                </div>
+
+                <dl className="grid grid-cols-1 gap-1.5 text-xs leading-4 m-0">
+                  <div>
+                    <dt className="font-bold text-slate-700 dark:text-slate-200">{t.lessonRootCause}</dt>
+                    <dd className="text-slate-600 dark:text-slate-300 m-0">{getLessonRootCause(lesson, locale)}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-bold text-slate-700 dark:text-slate-200">{t.lessonFix}</dt>
+                    <dd className="text-slate-600 dark:text-slate-300 m-0">{getLessonFix(lesson, locale)}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-bold text-slate-700 dark:text-slate-200">{t.lessonPreventionRule}</dt>
+                    <dd className="text-slate-600 dark:text-slate-300 m-0">
+                      {getLessonPreventionRule(lesson, locale)}
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>
+                      {t.lessonRegressionTest}: {lesson.regressionTest}
+                    </span>
+                    <span>{lesson.preventionRuleId}</span>
+                    <span>
+                      {t.lessonPreventionStatus}: {statusLabel}
+                    </span>
+                  </div>
+                </dl>
+              </li>
+            );
+          })}
+        </ul>
       </GlassCard>
     </div>
   );

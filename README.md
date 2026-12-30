@@ -3,7 +3,7 @@
 # Agent Deck
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-4f46e5.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.1.0-6366f1.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.4.0-6366f1.svg)](CHANGELOG.md)
 [![Tests](https://img.shields.io/badge/tests-everything%20covered-22c55e.svg)](docs/testing.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg?logo=node.js&logoColor=white)](docs/install.md)
 [![OpenCode](https://img.shields.io/badge/adapter-OpenCode-312e81.svg)](docs/adapters.md)
@@ -20,7 +20,49 @@
 
 Agent Deck shows what your coding agents are actually doing, in real time: which card is running, what is waiting, what is stuck, how many tokens burned, and whether a "done" report was verified against live evidence. Local-first, read-only by default, no telemetry, no cloud, no account.
 
-![Agent Deck demo](docs/screenshots/overview-light.png)
+## Screenshots
+
+All screenshots are captured from Agent Deck's built-in Demo mode with fictional data only (Hebrew RTL, light Liquid Glass theme). No real queue, session, token, or personal data is shown.
+
+### Overview — סקירה
+Host health, the running card, queue totals, alerts and the agent communication map.
+
+![Overview screen in Hebrew, light theme, fictional demo data](docs/screenshots/overview-light.png)
+
+### Queue — תור משימות
+Waiting, running, parked and done cards with budgets, stop conditions and filters.
+
+![Queue board in Hebrew, light theme, fictional demo data](docs/screenshots/queue-light.png)
+
+### Sessions — סשנים וסוכנים
+Session and subagent tree, context fill, tool calls and per-agent model and tokens.
+
+![Sessions and agents in Hebrew, light theme, fictional demo data](docs/screenshots/sessions-light.png)
+
+### Tokens — טוקנים ועלות
+Token totals by card, agent and model, cache hit rate, budgets, burn rate and export.
+
+![Tokens and cost in Hebrew, light theme, fictional demo data](docs/screenshots/tokens-light.png)
+
+### Reports — דוחות ואימות
+Claimed vs verified completion, mismatch queue and the evidence checklist.
+
+![Reports and verification in Hebrew, light theme, fictional demo data](docs/screenshots/reports-light.png)
+
+### Needs me — דורש טיפול
+Open permission prompts, questions, errors, stuck cards and quota warnings in one inbox.
+
+![Needs-me inbox in Hebrew, light theme, fictional demo data](docs/screenshots/needs-me-light.png)
+
+### Metrics — מדדים וגרפים
+Throughput, cycle time, success rate, token trends and activity heatmap.
+
+![Metrics and graphs in Hebrew, light theme, fictional demo data](docs/screenshots/metrics-light.png)
+
+### Settings — הגדרות
+Language, light/dark palettes, fonts, alerts, quotas, messaging routes and collector health.
+
+![Settings in Hebrew, light theme, fictional demo data](docs/screenshots/settings-light.png)
 
 ## Why
 
@@ -30,6 +72,7 @@ Coding agents work blind spots into your day: a queue sits empty for hours, a st
 
 ### See the work
 - **Live overview** — host health, now-running card, queue counts, alerts, stale-data honesty banner, agent communication map with information-transfer animation.
+- **Immediate progress events (no sampling lag)** — the bridge appends an event the moment a card starts, finishes, fails, gets stuck, the queue empties, STOP is set or the bridge disconnects, plus a fresh heartbeat. The collector pushes new events over SSE (`event: progress` with ids, followed by a refreshed snapshot) and a stream heartbeat; the deck updates live, shows the localized Progress Events log with heartbeat alive/age, and falls back to polling only if the stream drops. Reconnect uses `Last-Event-ID`/`since` so missed events replay without duplicates, and `/api/events?since=<seq>` serves the event log for replay.
 - **Queue board** — waiting / running / parked (needs decision) / done, cards glide between columns, filters and search, card detail drawer with budgets, stop condition, report and verification evidence. Two-lane queues (main + side) with per-lane and global STOP state.
 - **Sessions & subagents** — tree, execution waterfall, context %, last tool call, per-agent provider + model and tokens. Working across many models? See the full distribution: sessions, tokens and cost per model, model switches in history.
 - **Needs-me inbox** — permission prompts, questions, errors, stuck cards and quota warnings in one place, oldest first, with snooze, mark-seen and copy.
@@ -87,6 +130,10 @@ docker compose up -d      # binds 127.0.0.1 only by default
 
 Full guide: [docs/install.md](docs/install.md). API and data contract: [docs/api.md](docs/api.md).
 
+### Live stream & event log
+
+The collector (v1.2.0+) exposes `GET /api/stream` for SSE (snapshot changes + immediate `event: progress` frames with `id`, `: heartbeat <at>` comments) and `GET /api/events?since=<seq>` for replay (`{events, latestSeq}`), both read-only with the same auth as `/api/*`. Pass `Last-Event-ID` or `?since=<seq>` to replay missed events without duplicates; the bridge's event log (`progress-events.jsonl`) and heartbeat (`progress-heartbeat.json`) live in the bridge directory. Details: [collector/README.md](collector/README.md) and [bridge/README.md](bridge/README.md).
+
 ## Privacy & security
 
 Local-first. The collector binds localhost/Tailscale only, reads agent data read-only (SQLite `query_only`), redacts secret patterns, and never sends telemetry. Card and report text stays on your machine. See [SECURITY.md](SECURITY.md).
@@ -116,7 +163,7 @@ MIT — see [LICENSE](LICENSE).
 
 **Agent Deck — דק חי לסוכני קוד: תור, סשנים, טוקנים, והושלם־מאומת.**
 
-רואים בזמן אמת מה הסוכנים עושים: איזה כרטיס רץ, מה מחכה, מה תקוע, כמה טוקנים נשרפו, והאם דוח "הושלם" אומת מול ראיות חיות. מקומי, קריאה בלבד כברירת מחדל, בלי טלמטריה ובלי ענן. ממשק עברית RTL מלא ואנגלית מלאה, עיצוב Liquid Glass בהיר וכהה, ניהול צבעים ופונטים, התראות תקיעה, ומצב דמו עם נתונים בדויים. התקנה: `npx agent-deck`. רישיון MIT.
+רואים בזמן אמת מה הסוכנים עושים: איזה כרטיס רץ, מה מחכה, מה תקוע, כמה טוקנים נשרפו, והאם דוח "הושלם" אומת מול ראיות חיות. מקומי, קריאה בלבד כברירת מחדל, בלי טלמטריה ובלי ענן. ממשק עברית RTL מלא ואנגלית מלאה, עיצוב Liquid Glass בהיר וכהה, ניהול צבעים ופונטים, התראות תקיעה, אירועי התקדמות מיידיים בזרם חי (SSE) עם heartbeat, התחברות מחדש בלי כפילויות ויומן אירועים, ומצב דמו עם נתונים בדויים. התקנה: `npx agent-deck`. רישיון MIT.
 
 ## FAQ
 

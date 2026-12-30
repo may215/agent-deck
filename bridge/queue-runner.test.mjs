@@ -21,11 +21,18 @@ import {
   filterTexts,
   loadConfig,
   normalizeLanes,
+  recordBridgeDisconnect,
   redactSecrets,
   sanitizeReport,
   short,
   validateCard,
 } from './queue-runner.mjs';
+import {
+  PROGRESS_EVENTS_FILE,
+  PROGRESS_HEARTBEAT_FILE,
+  readProgressEvents,
+  readProgressHeartbeat,
+} from './progress-events.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, 'queue-runner.mjs');
@@ -909,5 +916,464 @@ test('enabled dispatcher routes source cards into lanes once per poll before lan
     await bridge.stop();
     await stub.close();
     cleanup(dir); cleanup(repoMain); cleanup(repoQa);
+  }
+});
+
+test('waitingAlertMs config defaults to 10 minutes and accepts env override', () => {
+  const def = loadConfig({}, []);
+  assert.equal(def.waitingAlertMs, 600000);
+  assert.equal(DEFAULT_CONFIG.waitingAlertMs, 600000);
+  const env = loadConfig({ AGENT_DECK_BRIDGE_WAITING_ALERT_MS: '2500' }, []);
+  assert.equal(env.waitingAlertMs, 2500);
+  const bad = loadConfig({ AGENT_DECK_BRIDGE_WAITING_ALERT_MS: '-5' }, []);
+  assert.equal(bad.waitingAlertMs, 600000);
+});
+
+test('card waiting over threshold alerts with reason and runs automatically after the lock frees', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-wait-alert-');
+  const stub = await startStub();
+  const bridge = startBridge({
+    dir, base: stub.base, allowedDirs: [repo],
+    extraEnv: { AGENT_DECK_BRIDGE_WAITING_ALERT_MS: '120' },
+  });
+  try {
+    writeJson(path.join(dir, 'queue-main.json'), { queue_id: 'q-main-wait-alert', cards: [card('main-wait-hold', repo, 800)] });
+    await waitFor(async () => (await stub.stats()).activeOverall === 1);
+    writeJson(path.join(dir, 'queue-side.json'), { queue_id: 'q-side-wait-alert', cards: [card('side-wait-alert', repo, 150)] });
+    const alerted = await waitFor(() => {
+      const wf = readJson(path.join(dir, 'waiting-side.json'));
+      const w = (wf?.waiting || []).find((x) => x.id === 'side-wait-alert');
+      return w?.alert === true ? { w, wf } : null;
+    });
+    assert.equal(alerted.w.reason, 'directory_locked');
+    assert.equal(alerted.w.alert_reason, 'directory_locked');
+    assert.equal(alerted.w.blocked_by.lane, 'main');
+    assert.equal(alerted.w.blocked_by.card_id, 'main-wait-hold');
+    assert.ok(Number.isFinite(Date.parse(alerted.w.since)), 'waiting since must be a timestamp');
+    assert.ok(alerted.w.waited_ms >= 120);
+    assert.ok(Array.isArray(alerted.wf.alerts) && alerted.wf.alerts.some((a) => a.card_id === 'side-wait-alert' && a.reason === 'directory_locked'));
+    const qo = readJson(path.join(dir, 'queue-outbox-side.json'));
+    assert.ok((qo?.alerts || []).some((a) => a.card_id === 'side-wait-alert' && a.reason === 'directory_locked'));
+    assert.match(bridge.output(), /ALERT card side-wait-alert waiting .* without a run \(directory_locked\) held_by=main\/main-wait-hold/);
+    const [mainReport, sideReport] = await Promise.all([
+      waitReport(dir, 'main', 'main-wait-hold', ['done']),
+      waitReport(dir, 'side', 'side-wait-alert', ['done']),
+    ]);
+    assert.equal(mainReport.state, 'done');
+    assert.equal(sideReport.state, 'done');
+    const wfAfter = await waitFor(() => {
+      const f = readJson(path.join(dir, 'waiting-side.json'));
+      return f && (f.waiting || []).length === 0 ? f : null;
+    });
+    assert.deepEqual(wfAfter.waiting, []);
+    assert.ok(readJson(path.join(dir, 'state-side.json')).processed.includes('side-wait-alert'));
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('orphan card left in processed without a report alerts with reason and auto-recovers', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-orphan-');
+  const stub = await startStub();
+  writeJson(path.join(dir, 'queue-side.json'), { queue_id: 'q-side-orphan', cards: [card('orphan-side-card', repo, 100)] });
+  writeJson(path.join(dir, 'state-side.json'), {
+    lane: 'side', processed: ['orphan-side-card'], rejected: [], retries: {}, waiting: {},
+  });
+  const bridge = startBridge({
+    dir, base: stub.base, allowedDirs: [repo],
+    extraEnv: { AGENT_DECK_BRIDGE_WAITING_ALERT_MS: '120' },
+  });
+  try {
+    const report = await waitReport(dir, 'side', 'orphan-side-card', ['done']);
+    assert.equal(report.state, 'done');
+    assert.match(bridge.output(), /ALERT card orphan-side-card waiting .* without a run \(processed_without_result\)/);
+    assert.match(bridge.output(), /card orphan-side-card recovered \(processed_without_result\)/);
+    const st = readJson(path.join(dir, 'state-side.json'));
+    assert.ok(st.processed.includes('orphan-side-card'));
+    assert.equal(st.waiting?.['orphan-side-card'], undefined);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('overdue retry wait past threshold alerts and is released to run', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-retry-wait-');
+  const stub = await startStub();
+  writeJson(path.join(dir, 'queue-main.json'), { queue_id: 'q-main-retry-wait', cards: [card('retry-wait-card', repo, 100)] });
+  writeJson(path.join(dir, 'state-main.json'), {
+    lane: 'main', processed: [], rejected: [],
+    retries: {
+      'retry-wait-card': {
+        attempt: 2,
+        not_before: new Date(Date.now() + 3600000).toISOString(),
+        source_card_id: 'retry-wait-card',
+        classification: 'transient',
+      },
+    },
+    waiting: {},
+  });
+  const bridge = startBridge({
+    dir, base: stub.base, allowedDirs: [repo, dir],
+    extraEnv: { AGENT_DECK_BRIDGE_WAITING_ALERT_MS: '120', AGENT_DECK_BRIDGE_FAILURE_TRIAGE_ENABLED: '0' },
+  });
+  try {
+    const report = await waitReport(dir, 'main', 'retry-wait-card', ['done']);
+    assert.equal(report.state, 'done');
+    assert.match(bridge.output(), /ALERT card retry-wait-card waiting .* without a run \(retry_not_before\)/);
+    assert.match(bridge.output(), /card retry-wait-card recovered \(retry_not_before\)/);
+    const st = readJson(path.join(dir, 'state-main.json'));
+    assert.equal(st.retries?.['retry-wait-card'], undefined);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('progressEvents config defaults, env overrides and the example config documents it', () => {
+  const def = { enabled: true, heartbeatMs: 15000, maxEvents: 500 };
+  assert.deepEqual(DEFAULT_CONFIG.progressEvents, def);
+  assert.deepEqual(loadConfig({}, []).progressEvents, def);
+  assert.equal(loadConfig({ AGENT_DECK_BRIDGE_PROGRESS_EVENTS: '0' }, []).progressEvents.enabled, false);
+  assert.equal(loadConfig({ AGENT_DECK_BRIDGE_PROGRESS_EVENTS: '1' }, []).progressEvents.enabled, true);
+  assert.equal(loadConfig({ AGENT_DECK_BRIDGE_HEARTBEAT_MS: '2500' }, []).progressEvents.heartbeatMs, 2500);
+  assert.equal(loadConfig({ AGENT_DECK_BRIDGE_HEARTBEAT_MS: '-1' }, []).progressEvents.heartbeatMs, 15000);
+  const example = readJson(path.join(HERE, 'queue-runner.config.example.json'));
+  assert.deepEqual(example.progressEvents, def);
+});
+
+test('immediate progress events: card_started, card_done, queue_empty once, heartbeat and disconnect on SIGTERM', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-progress-done-');
+  const stub = await startStub();
+  const bridge = startBridge({
+    dir, base: stub.base, allowedDirs: [repo],
+    extraEnv: { AGENT_DECK_BRIDGE_HEARTBEAT_MS: '100' },
+  });
+  try {
+    const c = card('progress-done-card', repo, 120);
+    c.prompt = `Regression test DELAY:120 token ${FAKE_OPENAI_KEY} ${FAKE_GITHUB_TOKEN}`;
+    writeJson(path.join(dir, 'queue-main.json'), { queue_id: 'q-progress-done', cards: [c] });
+    const report = await waitReport(dir, 'main', 'progress-done-card', ['done']);
+    assert.equal(report.state, 'done');
+    const events = await waitFor(() => {
+      const { events: evts } = readProgressEvents({ dir });
+      return evts.some((e) => e.type === 'card_done' && e.cardId === 'progress-done-card') ? evts : null;
+    });
+    const started = events.find((e) => e.type === 'card_started' && e.cardId === 'progress-done-card');
+    const done = events.find((e) => e.type === 'card_done' && e.cardId === 'progress-done-card');
+    assert.ok(started && done);
+    assert.ok(started.seq < done.seq);
+    assert.equal(started.lane, 'main');
+    assert.equal(started.state, 'running');
+    assert.equal(started.scope, 'queue');
+    assert.equal(started.project, path.basename(repo));
+    assert.equal(started.id, `evt_${started.seq}`);
+    assert.equal(done.state, 'done');
+    assert.equal(done.resolution, 'done');
+    assert.equal(done.lane, 'main');
+    assert.equal(done.project, path.basename(repo));
+    for (const k of ['reason', 'classification', 'waitedMs', 'blockedBy']) assert.equal(done[k], null);
+    for (let i = 1; i < events.length; i += 1) {
+      assert.ok(events[i].seq > events[i - 1].seq, 'seq must be strictly increasing');
+      assert.equal(events[i].id, `evt_${events[i].seq}`);
+    }
+    // queue_empty is emitted once per lane transition, not every poll.
+    await waitFor(() => {
+      const { events: evts } = readProgressEvents({ dir });
+      return evts.some((e) => e.type === 'queue_empty' && e.lane === 'main')
+        && evts.some((e) => e.type === 'queue_empty' && e.lane === 'side');
+    });
+    await sleep(220);
+    const mid = readProgressEvents({ dir }).events;
+    assert.equal(mid.filter((e) => e.type === 'queue_empty' && e.lane === 'main').length, 1);
+    assert.equal(mid.filter((e) => e.type === 'queue_empty' && e.lane === 'side').length, 1);
+    const hb1 = readProgressHeartbeat(dir);
+    assert.ok(hb1, 'heartbeat written on start');
+    assert.equal(hb1.pid, bridge.child.pid);
+    assert.equal(hb1.intervalMs, 100);
+    assert.deepEqual(hb1.lanes, ['main', 'side']);
+    await waitFor(() => {
+      const hb = readProgressHeartbeat(dir);
+      return hb && hb.at !== hb1.at ? hb : null;
+    });
+    const raw = fs.readFileSync(path.join(dir, PROGRESS_EVENTS_FILE), 'utf8');
+    assert.equal(raw.includes(FAKE_OPENAI_KEY), false);
+    assert.equal(raw.includes(FAKE_GITHUB_TOKEN), false);
+    assert.equal(raw.includes('Regression test'), false);
+    assert.equal(raw.includes('test-only-password'), false);
+    await bridge.stop();
+    const after = readProgressEvents({ dir });
+    const disconnect = after.events[after.events.length - 1];
+    assert.equal(disconnect.type, 'disconnect');
+    assert.equal(disconnect.reason, 'signal:SIGTERM');
+    assert.equal(disconnect.scope, 'bridge');
+    assert.equal(disconnect.id, `evt_${disconnect.seq}`);
+    assert.equal(after.latestSeq, disconnect.seq);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('card_failed event carries triage classification and resolution for a parked budget failure', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-progress-fail-');
+  const stub = await startStub();
+  const bridge = startBridge({ dir, base: stub.base, allowedDirs: [repo] });
+  try {
+    const c = card('budget-park-card', repo, 100, { token_budget: 50000 });
+    c.prompt = 'Regression test HUGE_TOKENS';
+    writeJson(path.join(dir, 'queue-main.json'), { queue_id: 'q-progress-fail', cards: [c] });
+    const report = await waitReport(dir, 'main', 'budget-park-card', ['token-budget-exceeded']);
+    assert.equal(report.state, 'token-budget-exceeded');
+    const evt = await waitFor(() => {
+      const { events } = readProgressEvents({ dir });
+      return events.find((e) => e.type === 'card_failed' && e.cardId === 'budget-park-card') || null;
+    });
+    assert.equal(evt.lane, 'main');
+    assert.equal(evt.state, 'token-budget-exceeded');
+    assert.equal(evt.classification, 'budget');
+    assert.equal(evt.resolution, 'parked');
+    assert.ok(evt.reason);
+    assert.equal(evt.project, path.basename(repo));
+    const all = readProgressEvents({ dir }).events;
+    const started = all.find((e) => e.type === 'card_started' && e.cardId === 'budget-park-card');
+    assert.ok(started);
+    assert.ok(started.seq < evt.seq);
+    assert.equal(all.filter((e) => e.type === 'card_done' && e.cardId === 'budget-park-card').length, 0);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('card_failed events for rejected cards and legacy failures (triage disabled)', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-progress-legacy-');
+  const badRepo = tempDir('agent-deck-repo-progress-bad-');
+  const stub = await startStub();
+  const bridge = startBridge({
+    dir, base: stub.base, allowedDirs: [repo],
+    extraEnv: { AGENT_DECK_BRIDGE_FAILURE_TRIAGE_ENABLED: '0' },
+  });
+  try {
+    writeJson(path.join(dir, 'queue-side.json'), { queue_id: 'q-progress-reject', cards: [card('rejected-card', badRepo, 100)] });
+    const rejected = await waitReport(dir, 'side', 'rejected-card', ['rejected']);
+    assert.equal(rejected.reason, 'directory_not_allowed');
+    const rejEvt = await waitFor(() => {
+      const { events } = readProgressEvents({ dir });
+      return events.find((e) => e.type === 'card_failed' && e.cardId === 'rejected-card' && e.resolution === 'rejected') || null;
+    });
+    assert.equal(rejEvt.lane, 'side');
+    assert.equal(rejEvt.state, 'rejected');
+    assert.equal(rejEvt.reason, 'directory_not_allowed');
+    assert.equal(rejEvt.classification, null);
+    assert.equal(rejEvt.project, path.basename(badRepo));
+    const c = card('legacy-fail-card', repo, 100, { token_budget: 50000 });
+    c.prompt = 'Regression test HUGE_TOKENS';
+    writeJson(path.join(dir, 'queue-main.json'), { queue_id: 'q-progress-legacy-fail', cards: [c] });
+    const report = await waitReport(dir, 'main', 'legacy-fail-card', ['token-budget-exceeded']);
+    assert.equal(report.state, 'token-budget-exceeded');
+    const failEvt = await waitFor(() => {
+      const { events } = readProgressEvents({ dir });
+      return events.find((e) => e.type === 'card_failed' && e.cardId === 'legacy-fail-card') || null;
+    });
+    assert.equal(failEvt.state, 'token-budget-exceeded');
+    assert.equal(failEvt.resolution, 'failed');
+    assert.equal(failEvt.classification, null);
+    assert.equal(failEvt.reason, 'card-token-budget');
+    assert.equal(failEvt.project, path.basename(repo));
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo); cleanup(badRepo);
+  }
+});
+
+test('card_stuck event is emitted once when a waiting card crosses the alert threshold, then started and done', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-progress-stuck-');
+  const stub = await startStub();
+  const bridge = startBridge({
+    dir, base: stub.base, allowedDirs: [repo],
+    extraEnv: { AGENT_DECK_BRIDGE_WAITING_ALERT_MS: '120' },
+  });
+  try {
+    writeJson(path.join(dir, 'queue-main.json'), { queue_id: 'q-progress-stuck', cards: [card('main-stuck-hold', repo, 800)] });
+    await waitFor(async () => (await stub.stats()).activeOverall === 1);
+    writeJson(path.join(dir, 'queue-side.json'), { queue_id: 'q-progress-stuck-side', cards: [card('side-stuck-card', repo, 120)] });
+    const stuck = await waitFor(() => {
+      const { events } = readProgressEvents({ dir });
+      return events.find((e) => e.type === 'card_stuck' && e.cardId === 'side-stuck-card') || null;
+    });
+    assert.equal(stuck.lane, 'side');
+    assert.equal(stuck.state, 'waiting');
+    assert.equal(stuck.reason, 'directory_locked');
+    assert.ok(stuck.waitedMs >= 120);
+    assert.deepEqual(stuck.blockedBy, { lane: 'main', cardId: 'main-stuck-hold' });
+    assert.equal(stuck.project, path.basename(repo));
+    assert.equal(stuck.resolution, null);
+    const [mainReport, sideReport] = await Promise.all([
+      waitReport(dir, 'main', 'main-stuck-hold', ['done']),
+      waitReport(dir, 'side', 'side-stuck-card', ['done']),
+    ]);
+    assert.equal(mainReport.state, 'done');
+    assert.equal(sideReport.state, 'done');
+    const done = await waitFor(() => {
+      const { events } = readProgressEvents({ dir });
+      return events.find((e) => e.type === 'card_done' && e.cardId === 'side-stuck-card') || null;
+    });
+    const started = readProgressEvents({ dir }).events.find((e) => e.type === 'card_started' && e.cardId === 'side-stuck-card');
+    assert.ok(started);
+    assert.ok(stuck.seq < started.seq && started.seq < done.seq);
+    await sleep(160);
+    const all = readProgressEvents({ dir }).events;
+    assert.equal(all.filter((e) => e.type === 'card_stuck' && e.cardId === 'side-stuck-card').length, 1);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('stop events are emitted once per transition even when queues are empty and STOP files are never deleted', async () => {
+  const dir = setupWorkdir();
+  const stub = await startStub();
+  const bridge = startBridge({ dir, base: stub.base, allowedDirs: [dir] });
+  try {
+    await waitFor(() => {
+      const { events } = readProgressEvents({ dir });
+      return events.some((e) => e.type === 'queue_empty' && e.lane === 'main')
+        && events.some((e) => e.type === 'queue_empty' && e.lane === 'side');
+    });
+    fs.writeFileSync(path.join(dir, 'STOP-main'), 'STOP\n');
+    const laneStop = await waitFor(() => {
+      const { events } = readProgressEvents({ dir });
+      return events.find((e) => e.type === 'stop' && e.scope === 'lane' && e.lane === 'main') || null;
+    });
+    assert.equal(laneStop.reason, 'lane_stop');
+    assert.equal(laneStop.state, 'stopped');
+    await sleep(200);
+    let events = readProgressEvents({ dir }).events;
+    assert.equal(events.filter((e) => e.type === 'stop').length, 1);
+    assert.ok(fs.existsSync(path.join(dir, 'STOP-main')));
+    fs.writeFileSync(path.join(dir, 'STOP'), 'STOP\n');
+    const globalStop = await waitFor(() => {
+      const { events: evts } = readProgressEvents({ dir });
+      return evts.find((e) => e.type === 'stop' && e.scope === 'global') || null;
+    });
+    assert.equal(globalStop.reason, 'global_stop');
+    assert.equal(globalStop.lane, null);
+    await sleep(200);
+    events = readProgressEvents({ dir }).events;
+    assert.equal(events.filter((e) => e.type === 'stop' && e.scope === 'global').length, 1);
+    assert.ok(fs.existsSync(path.join(dir, 'STOP')));
+    assert.ok(fs.existsSync(path.join(dir, 'STOP-main')));
+    fs.unlinkSync(path.join(dir, 'STOP-main'));
+    await sleep(140);
+    fs.writeFileSync(path.join(dir, 'STOP-main'), 'STOP again\n');
+    await waitFor(() => readProgressEvents({ dir }).events
+      .filter((e) => e.type === 'stop' && e.scope === 'lane' && e.lane === 'main').length === 2);
+    const emptyCount = readProgressEvents({ dir }).events
+      .filter((e) => e.type === 'queue_empty' && e.lane === 'main').length;
+    assert.equal(emptyCount, 1);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir);
+  }
+});
+
+test('disabled progress events write zero event files and legacy bridge behavior is unchanged', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-progress-off-');
+  const stub = await startStub();
+  const bridge = startBridge({
+    dir, base: stub.base, allowedDirs: [repo],
+    extraEnv: { AGENT_DECK_BRIDGE_PROGRESS_EVENTS: '0' },
+  });
+  try {
+    writeJson(path.join(dir, 'queue-main.json'), { queue_id: 'q-progress-off', cards: [card('legacy-only-card', repo, 120)] });
+    const report = await waitReport(dir, 'main', 'legacy-only-card', ['done']);
+    assert.equal(report.state, 'done');
+    await sleep(150);
+    await bridge.stop();
+    assert.equal(fs.existsSync(path.join(dir, PROGRESS_EVENTS_FILE)), false);
+    assert.equal(fs.existsSync(path.join(dir, PROGRESS_HEARTBEAT_FILE)), false);
+    assert.equal(fs.readdirSync(dir).some((f) => f.startsWith('progress-')), false);
+    assert.ok(fs.existsSync(path.join(dir, 'outbox-main.json')));
+    assert.ok(fs.existsSync(path.join(dir, 'reports', 'main-legacy-only-card.json')));
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('inbox card emits card_started with inbox scope and card_done', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-progress-inbox-');
+  const stub = await startStub();
+  const bridge = startBridge({ dir, base: stub.base, allowedDirs: [repo] });
+  try {
+    writeJson(path.join(dir, 'inbox-main.json'), card('inbox-progress-card', repo, 100));
+    await waitReport(dir, 'main', 'inbox-progress-card', ['done']);
+    const events = await waitFor(() => {
+      const { events: evts } = readProgressEvents({ dir });
+      return evts.some((e) => e.type === 'card_done' && e.cardId === 'inbox-progress-card') ? evts : null;
+    });
+    const started = events.find((e) => e.type === 'card_started' && e.cardId === 'inbox-progress-card');
+    assert.ok(started);
+    assert.equal(started.scope, 'inbox');
+    const done = events.find((e) => e.type === 'card_done' && e.cardId === 'inbox-progress-card');
+    assert.equal(done.scope, null);
+    assert.ok(started.seq < done.seq);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('recordBridgeDisconnect helper records a disconnect event with reason and respects disabled config', () => {
+  const dir = tempDir();
+  const offDir = tempDir();
+  try {
+    const evt = recordBridgeDisconnect('manual_disconnect', {
+      config: { dir, progressEvents: { enabled: true } },
+      lane: 'side',
+      scope: 'manual',
+    });
+    assert.equal(evt.type, 'disconnect');
+    assert.equal(evt.reason, 'manual_disconnect');
+    assert.equal(evt.lane, 'side');
+    assert.equal(evt.scope, 'manual');
+    assert.equal(evt.id, 'evt_1');
+    const { events, latestSeq } = readProgressEvents({ dir });
+    assert.equal(latestSeq, 1);
+    assert.deepEqual(events, [evt]);
+    const off = recordBridgeDisconnect('manual_disconnect', {
+      config: { dir: offDir, progressEvents: { enabled: false } },
+    });
+    assert.equal(off, null);
+    assert.equal(fs.existsSync(path.join(offDir, PROGRESS_EVENTS_FILE)), false);
+    assert.equal(fs.existsSync(path.join(offDir, PROGRESS_HEARTBEAT_FILE)), false);
+    const def = recordBridgeDisconnect(undefined, {
+      config: { dir, progressEvents: { enabled: true } },
+    });
+    assert.equal(def.reason, 'shutdown');
+    assert.equal(def.seq, 2);
+  } finally {
+    cleanup(dir); cleanup(offDir);
   }
 });

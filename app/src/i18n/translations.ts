@@ -97,7 +97,47 @@ export interface TranslationDict {
   alertsTitle: string;
   alertParkedTitle: string;
   alertUnverifiedTitle: string;
+  alertWaitingTitle: string;
   noAlerts: string;
+  showAllAlerts: string;
+  collapseAlerts: string;
+  noRunningCardDesc: string;
+  overviewEmptyTitle: string;
+  overviewEmptyDesc: string;
+  noWaitingCards: string;
+  noOutcomes: string;
+  noOverviewSessionsTitle: string;
+  noOverviewSessionsDesc: string;
+  noSubagents: string;
+  noHosts: string;
+  commMapEmpty: string;
+  progressEventsTitle: string;
+  progressEventsSubtitle: string;
+  progressEventsEmpty: string;
+  progressEventsAriaLabel: string;
+  progressEventStarted: string;
+  progressEventDone: string;
+  progressEventFailed: string;
+  progressEventStuck: string;
+  progressEventQueueEmpty: string;
+  progressEventStop: string;
+  progressEventDisconnect: string;
+  progressEventCardLabel: string;
+  progressEventLaneLabel: string;
+  progressEventReasonLabel: string;
+  progressHeartbeatLabel: string;
+  progressHeartbeatAlive: string;
+  progressHeartbeatStale: string;
+  progressHeartbeatMissing: string;
+  lessonsTitle: string;
+  lessonsSubtitle: string;
+  lessonRootCause: string;
+  lessonFix: string;
+  lessonRegressionTest: string;
+  lessonPreventionRule: string;
+  lessonPreventionStatus: string;
+  preventionEnforced: string;
+  preventionActive: string;
   copyAlert: string;
   copiedToast: string;
   copyErrorToast: string;
@@ -787,7 +827,47 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     alertsTitle: 'התראות פעילות',
     alertParkedTitle: 'ממתין להחלטת בעלים',
     alertUnverifiedTitle: 'הושלם ללא אימות',
+    alertWaitingTitle: 'כרטיס ממתין ללא ריצה',
     noAlerts: 'אין התראות פתוחות כרגע',
+    showAllAlerts: 'הצג את כל {count} ההתראות',
+    collapseAlerts: 'צמצם התראות',
+    noRunningCardDesc: 'התור ממתין לכרטיס הבא. כשיתחיל כרטיס, הסטטוס, הזמן והתקציב יופיעו כאן.',
+    overviewEmptyTitle: 'אין עדיין נתונים להצגה',
+    overviewEmptyDesc: 'הסקירה מחוברת וממתינה לנתונים מהקולקטור. כרטיסים, סשנים והתראות יופיעו כאן אוטומטית.',
+    noWaitingCards: 'אין כרטיסים ממתינים בתור',
+    noOutcomes: 'אין עדיין תוצאות מאומתות או ממתינות להחלטה',
+    noOverviewSessionsTitle: 'אין סשנים פעילים',
+    noOverviewSessionsDesc: 'לא דווחו סשנים או סוכנים פעילים. הם יופיעו כאן כשהקולקטור יקלוט פעילות.',
+    noSubagents: 'אין תתי־סוכנים פעילים',
+    noHosts: 'לא הוגדרו מארחים נוספים',
+    commMapEmpty: 'אין סשנים או כרטיסים להצגה במפת התקשורת',
+    progressEventsTitle: 'אירועי התקדמות',
+    progressEventsSubtitle: 'עדכונים חיים מהגשר: התחלה, סיום, כשל, תקיעה, תור ריק, STOP וניתוק',
+    progressEventsEmpty: 'אין עדיין אירועי התקדמות',
+    progressEventsAriaLabel: 'יומן אירועי התקדמות חי',
+    progressEventStarted: 'התחיל',
+    progressEventDone: 'הושלם',
+    progressEventFailed: 'נכשל',
+    progressEventStuck: 'תקוע',
+    progressEventQueueEmpty: 'התור ריק',
+    progressEventStop: 'עצירה (STOP)',
+    progressEventDisconnect: 'נותק',
+    progressEventCardLabel: 'כרטיס',
+    progressEventLaneLabel: 'מסלול',
+    progressEventReasonLabel: 'סיבה',
+    progressHeartbeatLabel: 'דופק גשר',
+    progressHeartbeatAlive: 'פעיל',
+    progressHeartbeatStale: 'לא מגיב',
+    progressHeartbeatMissing: 'לא דווח דופק',
+    lessonsTitle: 'לקחים מכשלי היום',
+    lessonsSubtitle: 'לכל כשל: שורש, תיקון, בדיקת רגרסיה וכלל מניעה אוטומטי',
+    lessonRootCause: 'שורש',
+    lessonFix: 'תיקון',
+    lessonRegressionTest: 'טסט רגרסיה',
+    lessonPreventionRule: 'כלל מניעה',
+    lessonPreventionStatus: 'מצב מניעה',
+    preventionEnforced: 'מניעה פעילה',
+    preventionActive: 'במעקב',
     copyAlert: 'העתק התראה',
     copiedToast: 'הועתק ללוח',
     copyErrorToast: 'ההעתקה ללוח נכשלה',
@@ -1474,7 +1554,47 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     alertsTitle: 'Active Alerts',
     alertParkedTitle: 'Parked Decision Needed',
     alertUnverifiedTitle: 'Done Unverified',
+    alertWaitingTitle: 'Card Waiting Without a Run',
     noAlerts: 'No open alerts',
+    showAllAlerts: 'Show all {count} alerts',
+    collapseAlerts: 'Collapse alerts',
+    noRunningCardDesc: 'The queue is waiting for the next card. Status, timing and budget will appear here once a card starts.',
+    overviewEmptyTitle: 'No data to show yet',
+    overviewEmptyDesc: 'The overview is connected and waiting for collector data. Cards, sessions and alerts will appear here automatically.',
+    noWaitingCards: 'No waiting cards in the queue',
+    noOutcomes: 'No verified or parked outcomes yet',
+    noOverviewSessionsTitle: 'No active sessions',
+    noOverviewSessionsDesc: 'No active sessions or agents have been reported. They will appear here when the collector sees activity.',
+    noSubagents: 'No active subagents',
+    noHosts: 'No additional hosts configured',
+    commMapEmpty: 'No sessions or cards to show on the communication map',
+    progressEventsTitle: 'Progress events',
+    progressEventsSubtitle: 'Live updates from the bridge: started, done, failed, stuck, queue empty, STOP and disconnect',
+    progressEventsEmpty: 'No progress events yet',
+    progressEventsAriaLabel: 'Live progress event log',
+    progressEventStarted: 'Started',
+    progressEventDone: 'Done',
+    progressEventFailed: 'Failed',
+    progressEventStuck: 'Stuck',
+    progressEventQueueEmpty: 'Queue empty',
+    progressEventStop: 'STOP',
+    progressEventDisconnect: 'Disconnected',
+    progressEventCardLabel: 'Card',
+    progressEventLaneLabel: 'Lane',
+    progressEventReasonLabel: 'Reason',
+    progressHeartbeatLabel: 'Bridge heartbeat',
+    progressHeartbeatAlive: 'Alive',
+    progressHeartbeatStale: 'Not responding',
+    progressHeartbeatMissing: 'No heartbeat reported',
+    lessonsTitle: 'Lessons from today’s failures',
+    lessonsSubtitle: 'For every failure: root cause, fix, regression test and automatic prevention rule',
+    lessonRootCause: 'Root cause',
+    lessonFix: 'Fix',
+    lessonRegressionTest: 'Regression test',
+    lessonPreventionRule: 'Prevention rule',
+    lessonPreventionStatus: 'Prevention status',
+    preventionEnforced: 'Prevention enforced',
+    preventionActive: 'Monitoring',
     copyAlert: 'Copy alert',
     copiedToast: 'Copied to clipboard',
     copyErrorToast: 'Clipboard copy failed',

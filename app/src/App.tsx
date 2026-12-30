@@ -1,4 +1,4 @@
-import {Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useState} from 'react';
+import {Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {AlertTriangle, RefreshCw} from 'lucide-react';
 import {detectAdaptiveGlassQuality} from './config/theme.ts';
 import {
@@ -17,6 +17,20 @@ import {
 } from './config/uiStateStore.ts';
 import {getSnapshot} from './data/getSnapshot.ts';
 import {buildSimulatedSnapshot} from './data/liveSimulation.ts';
+import {markSnapshotStale} from './data/snapshotFreshness.ts';
+import {
+  POLL_FALLBACK_MS,
+  STREAM_REFRESH_GRACE_MS,
+  applyStreamSnapshotPayload,
+  buildStreamUrl,
+  createInitialLiveStreamState,
+  mergeProgressEvents,
+  parseHeartbeatMessage,
+  parseProgressMessage,
+  reduceLiveStream,
+  type LiveStreamState,
+  type SseMessage,
+} from './data/liveStream.ts';
 import {TRANSLATIONS} from './i18n/translations.ts';
 import {logError} from './lib/errorLog.ts';
 import {
@@ -104,6 +118,7 @@ export default function App() {
   const [activeScreen, setActiveScreen] = useState<ScreenId>(initialState.activeScreen);
   const [snapshot, setSnapshot] = useState<AgentDeckSnapshot | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const lastSnapshotErrorRef = useRef<string | null>(null);
   const [simulateStale, setSimulateStale] = useState(false);
   const [simulateLive, setSimulateLive] = useState(false);
   const [liveStep, setLiveStep] = useState(0);
@@ -140,6 +155,9 @@ export default function App() {
     auditEntry: ControlAuditEntry;
     expiresAtMs: number;
   } | null>(null);
+  const streamStateRef = useRef<LiveStreamState>(createInitialLiveStreamState());
+  const streamRefreshTimerRef = useRef<number | null>(null);
+  const [streamPhase, setStreamPhase] = useState<LiveStreamState['phase']>('idle');
 
   const locale = settings.locale;
   const theme = settings.theme;
@@ -250,11 +268,24 @@ export default function App() {
         );
         setControlSnapshotOverride(null);
         setSnapshot(data);
+        // Keep the live-stream dedupe log in sync with snapshots from polling/resync.
+        streamStateRef.current = reduceLiveStream(streamStateRef.current, {
+          type: 'seed',
+          events: data.progressEvents ?? [],
+        });
+        lastSnapshotErrorRef.current = null;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logError('getSnapshot', msg);
         setSnapshotError(msg);
-        addToast('error', msg);
+        // Keep the last known data visible, but explicitly labeled stale while
+        // the collector/proxy is unavailable. The 5s poll clears both on recovery.
+        setSnapshot((prev) => (prev ? markSnapshotStale(prev) : prev));
+        setControlSnapshotOverride((prev) => (prev ? markSnapshotStale(prev) : prev));
+        if (lastSnapshotErrorRef.current !== msg) {
+          addToast('error', msg);
+          lastSnapshotErrorRef.current = msg;
+        }
       } finally {
         setIsRefreshing(false);
       }
@@ -271,16 +302,147 @@ export default function App() {
     }
   }, [loadSnapshot, simulateStale, simulateLive, liveStep]);
 
-  // Keep live collector data fresh while the tab is visible
+  const clearStreamRefreshTimer = useCallback(() => {
+    if (streamRefreshTimerRef.current !== null) {
+      window.clearTimeout(streamRefreshTimerRef.current);
+      streamRefreshTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearStreamRefreshTimer(), [clearStreamRefreshTimer]);
+
+  // Live collector updates via SSE (`/api/stream`). EventSource only exists in
+  // the browser; SSR/tests/unsupported environments safely fall back to polling.
+  useEffect(() => {
+    if (simulateLive || simulateStale) {
+      streamStateRef.current = createInitialLiveStreamState();
+      setStreamPhase('idle');
+      return;
+    }
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      setStreamPhase('unsupported');
+      return;
+    }
+    const source = new EventSource(buildStreamUrl('/api/stream', streamStateRef.current.lastSeq));
+
+    const handleMessage = (message: SseMessage) => {
+      if (message.kind === 'event' && message.event === 'snapshot') {
+        const parsed = applyStreamSnapshotPayload(message.data);
+        if (!parsed) return;
+        const current = streamStateRef.current;
+        const mergedEvents = mergeProgressEvents(current.events, parsed.progressEvents ?? []);
+        const nextSnapshot: AgentDeckSnapshot = {...parsed, progressEvents: mergedEvents};
+        const next = reduceLiveStream(current, {type: 'snapshot', events: mergedEvents});
+        streamStateRef.current = {...next, phase: 'live'};
+        setStreamPhase('live');
+        clearStreamRefreshTimer();
+        setControlSnapshotOverride(null);
+        setSnapshot(nextSnapshot);
+        setSnapshotError(null);
+        lastSnapshotErrorRef.current = null;
+        return;
+      }
+      if (message.kind === 'event' && message.event === 'progress') {
+        const event = parseProgressMessage(message);
+        if (!event) return;
+        const current = streamStateRef.current;
+        if (current.events.some((existing) => existing.id === event.id)) return;
+        streamStateRef.current = reduceLiveStream(current, {type: 'progress', payload: event});
+        const appendProgress = (prev: AgentDeckSnapshot | null) =>
+          prev
+            ? {...prev, progressEvents: mergeProgressEvents(prev.progressEvents ?? [], [event])}
+            : prev;
+        // Append immediately (deduped by id) without waiting for the next poll.
+        setSnapshot(appendProgress);
+        setControlSnapshotOverride(appendProgress);
+        // The collector pushes a fresh snapshot right after each progress event;
+        // if that follow-up snapshot is missed, trigger an immediate refresh.
+        clearStreamRefreshTimer();
+        streamRefreshTimerRef.current = window.setTimeout(() => {
+          streamRefreshTimerRef.current = null;
+          if (streamStateRef.current.snapshotRefreshDue) {
+            streamStateRef.current = reduceLiveStream(streamStateRef.current, {
+              type: 'refresh-requested',
+            });
+            void loadSnapshot(false);
+          }
+        }, STREAM_REFRESH_GRACE_MS);
+        return;
+      }
+      const heartbeatAt = parseHeartbeatMessage(message);
+      if (heartbeatAt) {
+        streamStateRef.current = reduceLiveStream(streamStateRef.current, {
+          type: 'heartbeat',
+          at: heartbeatAt,
+        });
+      }
+      // hello/unknown event types are ignored safely.
+    };
+
+    const onSnapshotEvent = (ev: Event) => {
+      const me = ev as MessageEvent;
+      handleMessage({
+        kind: 'event',
+        event: 'snapshot',
+        data: typeof me.data === 'string' ? me.data : String(me.data ?? ''),
+        id: me.lastEventId || null,
+      });
+    };
+    const onProgressEvent = (ev: Event) => {
+      const me = ev as MessageEvent;
+      handleMessage({
+        kind: 'event',
+        event: 'progress',
+        data: typeof me.data === 'string' ? me.data : String(me.data ?? ''),
+        id: me.lastEventId || null,
+      });
+    };
+    const onHeartbeatEvent = (ev: Event) => {
+      const me = ev as MessageEvent;
+      handleMessage({
+        kind: 'event',
+        event: 'heartbeat',
+        data: typeof me.data === 'string' ? me.data : String(me.data ?? ''),
+        id: me.lastEventId || null,
+      });
+    };
+    source.addEventListener('snapshot', onSnapshotEvent);
+    source.addEventListener('progress', onProgressEvent);
+    source.addEventListener('heartbeat', onHeartbeatEvent);
+    source.onopen = () => {
+      streamStateRef.current = reduceLiveStream(streamStateRef.current, {type: 'open'});
+      setStreamPhase('live');
+      // Resync snapshot on every open (initial + native reconnect); Last-Event-ID
+      // replays missed progress events without duplicate rows.
+      void loadSnapshot(false);
+      streamStateRef.current = reduceLiveStream(streamStateRef.current, {
+        type: 'refresh-requested',
+      });
+    };
+    source.onerror = () => {
+      // Native EventSource auto-reconnects; polling resumes as fallback meanwhile.
+      streamStateRef.current = reduceLiveStream(streamStateRef.current, {type: 'error'});
+      setStreamPhase('reconnecting');
+    };
+    return () => {
+      clearStreamRefreshTimer();
+      source.close();
+    };
+  }, [simulateLive, simulateStale, loadSnapshot, clearStreamRefreshTimer]);
+
+  // Fallback polling: only while the SSE stream is unavailable or disconnected.
   useEffect(() => {
     if (simulateLive || simulateStale) return;
+    if (streamPhase === 'live') return;
+    // Fallback cadence stays 5000ms (5s) so stale/error recovery matches the
+    // original polling behavior whenever SSE is not connected.
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') {
         void loadSnapshot(false);
       }
-    }, 5000);
+    }, POLL_FALLBACK_MS);
     return () => window.clearInterval(timer);
-  }, [simulateLive, simulateStale, loadSnapshot]);
+  }, [simulateLive, simulateStale, loadSnapshot, streamPhase]);
 
   // Deterministic demo cycle when "Simulate Live (Demo)" is active
   useEffect(() => {

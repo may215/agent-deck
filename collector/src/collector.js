@@ -3,6 +3,7 @@
 // global outbox/state/reports/STOP, and an optional status probe JSON,
 // emits the normalized snapshot contract.
 import { lstat, readFile, readdir, stat } from 'node:fs/promises';
+import { lstatSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import {
   redact,
@@ -14,7 +15,25 @@ import {
 export { redact, normalizeRemoteHosts };
 
 export const CONTRACT_VERSION = '1.0.0';
-export const COLLECTOR_VERSION = '1.1.0';
+export const COLLECTOR_VERSION = '1.2.0';
+
+// Bridge progress artifacts read by the collector (fixed safe basenames in
+// queueDir/bridge dir). Same shape/limits as bridge/progress-events.mjs.
+export const PROGRESS_EVENTS_FILE = 'progress-events.jsonl';
+export const PROGRESS_HEARTBEAT_FILE = 'progress-heartbeat.json';
+export const PROGRESS_EVENTS_MAX_BYTES = 2 * 1024 * 1024;
+export const PROGRESS_EVENTS_MAX = 500;
+export const PROGRESS_EVENT_TYPES = Object.freeze([
+  'card_started',
+  'card_done',
+  'card_failed',
+  'card_stuck',
+  'queue_empty',
+  'stop',
+  'disconnect',
+]);
+const PROGRESS_EVENT_LINE_MAX = 16384;
+const PROGRESS_HEARTBEAT_MAX_BYTES = 64 * 1024;
 
 export const LANES = Object.freeze(['main', 'side']);
 
@@ -1143,7 +1162,7 @@ export function deriveCounts(cards) {
   return counts;
 }
 
-export function deriveAlerts({ cards, counts, stopPresent, stop = null, silentMinutes = 20, now = Date.now() }) {
+export function deriveAlerts({ cards, counts, stopPresent, stop = null, silentMinutes = 20, waitingMinutes = 10, now = Date.now() }) {
   const alerts = [];
   const globalStop = stop ? Boolean(stop.global) : Boolean(stopPresent);
   if (globalStop) {
@@ -1177,8 +1196,71 @@ export function deriveAlerts({ cards, counts, stopPresent, stop = null, silentMi
         alerts.push({ id: `silent-${card.id}`, severity: 'critical', kind: 'silent-card', cardId: card.id, lane: card.lane ?? null, message: `Silent ${Math.floor(silentMs / 60_000)}m: ${card.title}`, since: card.lastActivityAt });
       }
     }
+    if (card.status === 'waiting') {
+      const sinceMs = card.waitingSince ? Date.parse(card.waitingSince) : NaN;
+      const waitedMs = Number.isFinite(sinceMs)
+        ? Math.max(0, now - sinceMs)
+        : (Number.isFinite(card.waitingWaitedMs) ? card.waitingWaitedMs : NaN);
+      const thresholdMs = Math.max(0, Number(waitingMinutes) * 60_000);
+      if (card.waitingAlert === true || (Number.isFinite(waitedMs) && waitedMs >= thresholdMs)) {
+        const mins = Math.max(1, Math.floor(waitedMs / 60_000) || Math.round(waitedMs / 60_000));
+        const reason = card.waitingReason || 'waiting_without_run';
+        const by = card.waitingBlockedBy;
+        const holder = by && (by.lane || by.card_id)
+          ? ` held_by ${by.lane ?? '?'}/${by.card_id ?? '?'}`
+          : '';
+        alerts.push({
+          id: `waiting-stuck-${card.id}`,
+          severity: 'warning',
+          kind: 'waiting-stuck',
+          cardId: card.id,
+          lane: card.lane ?? null,
+          message: `Waiting ${mins}m without a run: ${card.title} (${reason}${holder})`,
+          since: card.waitingSince ?? null,
+          reason,
+          waitedMinutes: mins,
+        });
+      }
+    }
   }
   return alerts;
+}
+
+function sanitizeWaitingEntry(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : null;
+  if (!id) return null;
+  const sinceMs = typeof raw.since === 'string' ? Date.parse(raw.since) : NaN;
+  const reason = typeof raw.reason === 'string' && raw.reason ? redact(raw.reason).slice(0, 120) : null;
+  const by = raw.blocked_by && typeof raw.blocked_by === 'object' && !Array.isArray(raw.blocked_by)
+    ? {
+        lane: typeof raw.blocked_by.lane === 'string' ? raw.blocked_by.lane : null,
+        card_id: typeof raw.blocked_by.card_id === 'string' ? raw.blocked_by.card_id : null,
+      }
+    : null;
+  const waitedMs = typeof raw.waited_ms === 'number' && Number.isFinite(raw.waited_ms) && raw.waited_ms >= 0
+    ? raw.waited_ms
+    : null;
+  return {
+    id,
+    reason,
+    since: Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString() : null,
+    blockedBy: by,
+    alert: raw.alert === true,
+    waitedMs,
+  };
+}
+
+function collectWaitingEntries(outbox, waitingFile) {
+  const byId = new Map();
+  for (const list of [waitingFile?.waiting, outbox?.waiting]) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      const entry = sanitizeWaitingEntry(raw);
+      if (entry && !byId.has(entry.id)) byId.set(entry.id, entry);
+    }
+  }
+  return byId;
 }
 
 function cardTokensAll(card) {
@@ -1301,7 +1383,22 @@ async function readLane(queueDir, lane, laneNames) {
   if (state == null && lane.legacyState && lane.legacyState !== lane.state) {
     state = await readJson(join(queueDir, lane.legacyState));
   }
-  const cards = applyOutboxStatuses(rawCards, outbox, currentOutbox).map((card) => normalizeCard(card, lane.name, laneNames));
+  const waitingFile = await readJson(join(queueDir, `waiting-${lane.name}.json`));
+  const waitingById = collectWaitingEntries(outbox, waitingFile);
+  const cards = applyOutboxStatuses(rawCards, outbox, currentOutbox).map((card) => {
+    const normalized = normalizeCard(card, lane.name, laneNames);
+    if (normalized.status !== 'waiting') return normalized;
+    const w = waitingById.get(String(normalized.id ?? ''));
+    if (!w) return normalized;
+    return {
+      ...normalized,
+      waitingReason: w.reason,
+      waitingSince: w.since,
+      waitingBlockedBy: w.blockedBy,
+      waitingAlert: w.alert,
+      waitingWaitedMs: w.waitedMs,
+    };
+  });
   return {
     cards,
     meta: {
@@ -1894,6 +1991,176 @@ function buildRealAnalytics({ cards, reports, sessions, now }) {
   };
 }
 
+// ---- Bridge progress events + heartbeat (read-only, safe) -----------------
+// Fixed safe basename read: symlinks/non-regular files are never followed and
+// missing/empty/oversized files yield null/[].
+function readSafeFixedFileSync(dir, fileName, maxBytes) {
+  if (typeof dir !== 'string' || !dir.trim()) return null;
+  const p = join(dir, fileName);
+  let info;
+  try {
+    info = lstatSync(p);
+  } catch {
+    return null;
+  }
+  if (!info || info.isSymbolicLink() || !info.isFile()) return null;
+  if (info.size <= 0 || info.size > maxBytes) return null;
+  try {
+    return readFileSync(p, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function progressText(value, max = 200) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'object') return null;
+  const clean = redact(String(value))
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return null;
+  if (clean.length <= max) return clean;
+  return clean.slice(0, Math.max(0, max - 3)) + '...';
+}
+
+function progressSafeId(value, max = 120) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'object') return null;
+  const clean = progressText(value, max);
+  if (!clean) return null;
+  const id = clean.replace(/[^A-Za-z0-9._:@-]/g, '_').replace(/\.{2,}/g, '_');
+  return id || null;
+}
+
+function progressNonNegInt(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.floor(n);
+}
+
+function progressIso(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const ms = typeof value === 'number' ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}
+
+function progressBlockedBy(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'string' || typeof raw === 'number') {
+    const cardId = progressSafeId(raw, 120);
+    return cardId ? { lane: null, cardId } : null;
+  }
+  if (!isPlainObject(raw)) return null;
+  const lane = progressSafeId(raw.lane ?? raw.laneName ?? null, 64);
+  const cardId = progressSafeId(raw.cardId ?? raw.card_id ?? null, 120);
+  if (!lane && !cardId) return null;
+  return { lane, cardId };
+}
+
+function normalizeProgressEvent(raw) {
+  if (!isPlainObject(raw)) return null;
+  const type = typeof raw.type === 'string' ? raw.type.trim() : '';
+  if (!PROGRESS_EVENT_TYPES.includes(type)) return null;
+  const seqRaw = Number(raw.seq);
+  const seq = Number.isSafeInteger(seqRaw) && seqRaw > 0 ? seqRaw : null;
+  if (seq === null) return null;
+  const id = progressSafeId(raw.id, 80) ?? `evt_${seq}`;
+  return {
+    id,
+    seq,
+    type,
+    at: progressIso(raw.at),
+    lane: progressSafeId(raw.lane, 64),
+    cardId: progressSafeId(raw.cardId, 120),
+    state: progressText(raw.state, 80),
+    reason: progressText(raw.reason, 200),
+    classification: progressText(raw.classification, 40),
+    resolution: progressText(raw.resolution, 40),
+    waitedMs: progressNonNegInt(raw.waitedMs),
+    blockedBy: progressBlockedBy(raw.blockedBy),
+    scope: progressText(raw.scope, 60),
+    project: progressText(raw.project, 120),
+  };
+}
+
+// Reads the bridge's fixed safe `progress-events.jsonl` from `queueDir`:
+// 2 MiB cap, symlink/non-regular not followed, malformed lines skipped, all
+// text redacted, deduped by id, ordered by seq, capped to the newest 500.
+// Returns `{events, latestSeq}`; `sinceSeq` keeps only seq > sinceSeq and
+// `limit` keeps the newest `limit` of those.
+export function readProgressEvents(queueDir, options = {}) {
+  const empty = { events: [], latestSeq: 0 };
+  const text = readSafeFixedFileSync(queueDir, PROGRESS_EVENTS_FILE, PROGRESS_EVENTS_MAX_BYTES);
+  if (text === null) return empty;
+  const byId = new Map();
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.length > PROGRESS_EVENT_LINE_MAX) continue;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const event = normalizeProgressEvent(parsed);
+    if (!event || byId.has(event.id)) continue;
+    byId.set(event.id, event);
+  }
+  const all = [...byId.values()].sort((a, b) => a.seq - b.seq).slice(-PROGRESS_EVENTS_MAX);
+  const latestSeq = all.length ? all[all.length - 1].seq : 0;
+  const sinceRaw = Number(options.sinceSeq);
+  const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : 0;
+  let events = since > 0 ? all.filter((event) => event.seq > since) : all;
+  const limitRaw = Number(options.limit);
+  if (Number.isFinite(limitRaw) && limitRaw > 0) {
+    const limit = Math.floor(limitRaw);
+    if (events.length > limit) events = events.slice(-limit);
+  }
+  return { events, latestSeq };
+}
+
+// Reads the bridge's fixed safe `progress-heartbeat.json` and returns
+// `{at, ageSec, alive, intervalMs, lanes}` or null when missing/malformed/
+// oversized/symlink. `alive` is false once the age exceeds
+// max(2 * intervalMs, 30s).
+export function readBridgeHeartbeat(queueDir, { now = new Date() } = {}) {
+  const text = readSafeFixedFileSync(queueDir, PROGRESS_HEARTBEAT_FILE, PROGRESS_HEARTBEAT_MAX_BYTES);
+  if (text === null) return null;
+  let raw = null;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(raw)) return null;
+  const at = progressIso(raw.at);
+  const intervalRaw = Number(raw.intervalMs);
+  if (!at || !Number.isFinite(intervalRaw) || intervalRaw <= 0) return null;
+  const intervalMs = Math.floor(intervalRaw);
+  const atMs = Date.parse(at);
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
+  const ageMs = Math.max(0, nowMs - atMs);
+  const maxAgeMs = Math.max(2 * intervalMs, 30000);
+  const lanes = [];
+  for (const entry of Array.isArray(raw.lanes) ? raw.lanes : []) {
+    const name = progressSafeId(entry, 64);
+    if (name && !lanes.includes(name)) lanes.push(name);
+  }
+  return {
+    at,
+    ageSec: Math.max(0, Math.round(ageMs / 1000)),
+    alive: ageMs <= maxAgeMs,
+    intervalMs,
+    lanes,
+  };
+}
+
 export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date(), lanes = undefined, remoteHosts = undefined, remoteTimeoutMs = undefined } = {}) {
   const laneDefs = normalizeLanes(lanes);
   const laneNames = laneDefs.map((lane) => lane.name);
@@ -1974,6 +2241,8 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     previousPeriod: analytics.previousPeriod,
     activityHeatmap: analytics.activityHeatmap,
     sankeyFlows: analytics.sankeyFlows,
+    progressEvents: readProgressEvents(queueDir).events,
+    bridgeHeartbeat: readBridgeHeartbeat(queueDir, { now }),
   };
 
   // Opt-in remote host pull: no valid `remoteHosts` config => zero network

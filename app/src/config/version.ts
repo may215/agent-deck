@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.4.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -13,6 +13,35 @@ export interface VersionReleaseNote {
 }
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
+  {
+    version: '2.4.0',
+    stage: 7,
+    date: '2026-12-30',
+    summaryEn:
+      'Immediate Progress Events (`v2.4.0`): the deck reports progress the moment it happens instead of sampling. The bridge appends an immediate event for card started, done, failed, stuck, queue empty, STOP and manual disconnect to a bounded event log and keeps an atomic heartbeat fresh; the collector pushes new events over SSE right away with a stream heartbeat, reconnects from `Last-Event-ID`/`since` without duplicates, and serves `/api/events` for replay; the deck updates live over SSE, shows a localized Progress Events log with heartbeat status, and falls back to polling only when the stream drops. Includes deterministic regression tests for done, failed and stuck events.',
+    summaryHe:
+      'אירועי התקדמות מיידיים (`v2.4.0`): הדק מדווח על התקדמות ברגע שהיא קורית במקום דגימה. הגשר מוסיף אירוע מיידי לכרטיס שהתחיל, הסתיים, נכשל, נתקע, לתור ריק, ל־STOP ולניתוק ידני ביומן אירועים חסום ושומר heartbeat אטומי; האספן דוחף אירועים חדשים ב־SSE מיד עם heartbeat לזרם, מתחבר מחדש לפי `Last-Event-ID`/`since` בלי כפילויות ומגיש `/api/events` לשחזור; הדק מתעדכן חי דרך SSE, מציג יומן אירועי התקדמות מתורגם עם מצב heartbeat, וחוזר לסקר רק כשהזרם נופל. כולל טסטי רגרסיה דטרמיניסטיים לאירועי הושלם, נכשל ונתקע.',
+  },
+  {
+    version: '2.3.0',
+    stage: 7,
+    date: '2026-12-30',
+    summaryEn:
+      'Waiting-card watchdog (`v2.3.0`): a card waiting without a run for over 10 minutes now raises an alert with its exact reason (directory/lane lock with holder, overdue retry wait, or stale processed marker) and recovers automatically. The bridge tracks waiting since per card, releases overdue retry waits, un-marks orphaned processed cards with no report so they run, and reports the alert in the waiting file and queue outbox. The collector reads waiting files and shows a localized waiting-stuck alert with reason, age and holder; waiting cards blocked by a live lock run automatically once the lock frees.',
+    summaryHe:
+      'זקיף כרטיס ממתין (`v2.3.0`): כרטיס שממתין בלי ריצה מעל 10 דקות מתריע עכשיו עם הסיבה המדויקת (נעילת תיקייה/נתיב עם המחזיק, המתנת ניסיון חוזר שחלפה, או סימון processed יתום) ומתאושש אוטומטית. הגשר עוקב אחרי מועד ההמתנה לכל כרטיס, משחרר המתנת ניסיון חוזר שחלפה, מסיר סימון processed מיתום ללא דוח כדי שירוץ, ומדווח על ההתראה בקובץ ההמתנה ובתפוקת התור. האספן קורא את קבצי ההמתנה ומציג התראת המתנה עם סיבה, גיל ומחזיק; כרטיס שחסום על נעילה חיה רץ אוטומטית כשהנעילה משתחררת.',
+  },
+
+  {
+    version: '2.2.0',
+    stage: 7,
+    date: '2026-12-30',
+    summaryEn:
+      'Lessons & Prevention Release (`v2.2.0`): Analyzed today’s five failures — token budget, collector 502, needs-me misclassification, locale reset on refresh, and cards cut off without work — and shipped root-cause fixes, regression tests and automatic prevention rules for each. The deck now shows a Lessons panel with root cause, fix, regression test and live prevention status per failure. Added observed-input budget floor so unworkable child cards are parked with evidence instead of being cut off without work; collector proxy retries and serves last-good stale cache; strict current-day explicit needs-me classification; persisted locale/screen; single guard lock and health-probe restart.',
+    summaryHe:
+      'גרסת לקחים ומניעה (`v2.2.0`): נותחו חמשת כשלי היום — תקציב טוקנים, 502 מאספן, סיווג שגוי של דורש טיפול, איפוס שפה ברענון וכרטיסים שנקטעים בלי עבודה — וכל אחד קיבל תיקון שורש, טסט רגרסיה וכלל מניעה אוטומטי. הדק מציג פאנל לקחים עם שורש, תיקון, טסט רגרסיה ומצב מניעה לכל כשל. נוסף גבול קלט נצפה לתקציב כך שכרטיסי ילד לא ישימים חונים עם ראיה במקום להיקטע בלי עבודה; פרוקסי האספן מנסה שוב ומגיש תמונת מצב תקינה כמסומנת stale; סיווג דורש טיפול מפורש ולהיום בלבד; שמירת שפה ומסך; ושומר יחיד עם lock ובדיקת בריאות.',
+  },
+
   {
     version: '2.1.0',
     stage: 7,

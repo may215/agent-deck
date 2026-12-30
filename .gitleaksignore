@@ -1,0 +1,4 @@
+# Historical test fixtures (fake tokens used to verify redaction), fixed inline in later commits.
+c672d59700305518e93797fdfbc48c37d38ecae0:collector/test/remoteHosts.test.js:generic-api-key:113
+626f1dbc694119c12d94d7584bd40321551d2913:collector-lite/test/collector-lite.test.js:aws-access-token:513
+6226cde8abdc648283d6a5681163bcc69395fdcf:collector/test/collector.test.js:generic-api-key:407

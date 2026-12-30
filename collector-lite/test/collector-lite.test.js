@@ -267,7 +267,7 @@ test('collector: multi-project snapshot reconciles counts/totals, namespaces ids
     'queue.json': {
       queue_id: 'q-beta-main',
       cards: [
-        { id: 'a1', title: 'Beta card same raw id', lane: 'main', tokens: 7, costUsd: 0.25, project: 'alpha', directory: '/tmp/alpha', sessionId: 42 },
+        { id: 'a1', title: 'Beta card same raw id', lane: 'main', tokens: 7, costUsd: 0.25, project: 'alpha', directory: '/tmp/alpha', sessionId: 42, verified: false },
       ],
     },
     'queue-outbox.json': { state: 'idle', results: [{ id: 'a1', state: 'done' }] },
@@ -525,7 +525,7 @@ test('collector: secret redaction across all strings and secret-named keys dropp
   const fakeGhp = 'ghp_abcdefghijklmnopqrstuvwxyz';
   const fakeGhO = 'gho_FAKE1234567890abcdef';
   const fakeGithubPat = 'github_pat_FAKE1234567890abcdef';
-  const fakeAws = 'AKIAABCDEFGHIJKLMNOP';
+  const fakeAws = 'AKIAABCDEFGHIJKLMNOP'; // gitleaks:allow
   const fakeGoogle = 'AIzaSyFAKE1234567890abcdefghij';
   const fakeGitlab = 'glpat-FAKE1234567890abcd';
   const fakeTskey = 'tskey-auth-abcdefghijklmnop';
@@ -706,8 +706,9 @@ test('collector: status sessions variants, silent/unverified/needs-decision aler
     'queue-main.json': {
       cards: [
         { id: 'c1', title: 'silent one', lane: 'main', status: 'running', lastActivityAt: old },
-        { id: 'c2', title: 'unverified done', lane: 'main', status: 'done' },
+        { id: 'c2', title: 'unverified done', lane: 'main', status: 'done', verified: false },
         { id: 'c3', title: 'parked one', lane: 'main', status: 'parked' },
+        { id: 'c4', title: 'default done', lane: 'main', status: 'done' },
       ],
     },
     'status.json': {
@@ -741,6 +742,7 @@ test('collector: status sessions variants, silent/unverified/needs-decision aler
   assert.ok(silent.every((a) => a.project === 'p1' || a.project === 'p2'));
   assert.ok(snap.alerts.some((a) => a.kind === 'needs-decision' && a.id === 'needs-decision-p1:c3'));
   assert.ok(snap.alerts.some((a) => a.kind === 'unverified-done' && a.id === 'unverified-p1:c2'));
+  assert.ok(!snap.alerts.some((a) => a.kind === 'unverified-done' && a.id === 'unverified-p1:c4'));
   // p2 lane STOP only alerts main lane
   assert.ok(snap.alerts.some((a) => a.kind === 'stop' && a.project === 'p2' && a.lane === 'main'));
   assert.ok(!snap.alerts.some((a) => a.kind === 'stop' && a.project === 'p2' && a.lane === 'side'));

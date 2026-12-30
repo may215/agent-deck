@@ -244,7 +244,7 @@ test('failure triage config normalizes defaults, env override and example config
   assert.deepEqual(defaults, DEFAULT_FAILURE_TRIAGE_CONFIG);
   assert.deepEqual(defaults, {
     enabled: true, maxAttempts: 2, retryDelayMs: 60000,
-    minChildBudget: 50000, maxSplitDepth: 2, splitCount: 2,
+    minChildBudget: 50000, maxSplitDepth: 2, splitCount: 2, observedInputFloor: true,
   });
   assert.equal(normalizeFailureTriageConfig(undefined, { AGENT_DECK_BRIDGE_FAILURE_TRIAGE_ENABLED: '0' }).enabled, false);
   assert.equal(normalizeFailureTriageConfig({ enabled: false }, { AGENT_DECK_BRIDGE_FAILURE_TRIAGE_ENABLED: '1' }).enabled, true);
@@ -257,6 +257,8 @@ test('failure triage config normalizes defaults, env override and example config
   assert.equal(clamped.minChildBudget, 50000);
   assert.equal(clamped.maxSplitDepth, 5);
   assert.equal(clamped.splitCount, 2);
+  assert.equal(clamped.observedInputFloor, true);
+  assert.equal(normalizeFailureTriageConfig({ observedInputFloor: false }, {}).observedInputFloor, false);
 
   assert.deepEqual(DEFAULT_CONFIG.failureTriage, DEFAULT_FAILURE_TRIAGE_CONFIG);
   const envOff = loadConfig({
@@ -389,6 +391,63 @@ test('splitBudgetCard creates deterministic valid children and parks at floors',
   assert.equal(deepAllowed.children[0].split_depth, 3);
   // Non-split config block also accepted directly.
   assert.equal(splitBudgetCard(deepParent, { maxSplitDepth: 3 }).ok, true);
+});
+
+test('observed-input floor blocks splitting into children that would be cut off without work', () => {
+  const baseConfig = {
+    maxCardPromptChars: 20000,
+    defaultCardTokenBudget: 250000,
+    filters: { maxTitleChars: 200, maxErrorChars: 500 },
+  };
+  const parent = card('cutoff-budget-card', '/tmp/allowed-a', { token_budget: 250000, prompt: 'do work' });
+  // Child budget would be 125000, but the failed run already consumed 140000 input tokens.
+  const blocked = splitBudgetCard(parent, baseConfig, { observedInputTokens: 140000 });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, 'child_budget_below_observed_input');
+  assert.equal(blocked.child_budget, 125000);
+  assert.equal(blocked.observed_input_tokens, 140000);
+  assert.equal(blocked.children.length, 0);
+  // Equal observed input is also unworkable (no room left for any output).
+  const atLimit = splitBudgetCard(parent, baseConfig, { observedInputTokens: 125000 });
+  assert.equal(atLimit.ok, false);
+  assert.equal(atLimit.reason, 'child_budget_below_observed_input');
+  // Below the child budget still splits normally.
+  const workable = splitBudgetCard(parent, baseConfig, { observedInputTokens: 80000 });
+  assert.equal(workable.ok, true);
+  assert.equal(workable.children.length, 2);
+
+  const dir = tempDir();
+  try {
+    const queueFile = path.join(dir, 'queue-main.json');
+    writeJson(queueFile, { queue_id: 'q-floor', cards: [parent] });
+    const state = { processed: [], rejected: [], retries: {} };
+    const result = {
+      id: parent.id,
+      state: 'token-budget-exceeded',
+      limit_reason: 'card-token-budget',
+      tokens: { input: 140000, output: 3 },
+      error: 'token budget exhausted before work',
+    };
+    const decision = triageFailure({
+      card: parent, result, lane: 'main', bridgeDir: dir, config: baseConfig,
+      state, queueFile, filters: baseConfig.filters, now: Date.now(),
+    });
+    assert.equal(decision.action, 'park');
+    assert.equal(decision.state, 'parked');
+    assert.equal(decision.classification, 'budget');
+    assert.equal(decision.triage.reason, 'child_budget_below_observed_input');
+    assert.equal(decision.triage.evidence.observed_input_tokens, 140000);
+    assert.equal(decision.triage.evidence.child_budget, 125000);
+    // No doomed child cards were appended to the queue.
+    assert.deepEqual(readJson(queueFile).cards.map((c) => c.id), [parent.id]);
+    const needsMe = loadNeedsMe(dir);
+    assert.equal(needsMe.items.length, 1);
+    assert.equal(needsMe.items[0].id, parent.id);
+    assert.equal(needsMe.items[0].reason, 'child_budget_below_observed_input');
+    assert.equal(needsMe.items[0].evidence.observed_input_tokens, 140000);
+  } finally {
+    cleanup(dir);
+  }
 });
 
 test('triageFailure budget split appends children once, audits source linkage and returns lineage', () => {
@@ -770,7 +829,7 @@ test('budget failure splits into children, preserves queue, and children park at
   const repo = tempDir('agent-deck-triage-split-');
   const stub = await startStub();
   const configPath = path.join(dir, 'config.json');
-  writeJson(configPath, { failureTriage: { enabled: true, minChildBudget: 1000, maxSplitDepth: 1, retryDelayMs: 100 } });
+  writeJson(configPath, { failureTriage: { enabled: true, minChildBudget: 1000, maxSplitDepth: 1, retryDelayMs: 100, observedInputFloor: false } });
   const bridge = startBridge({
     dir, base: stub.base, allowedDirs: [repo], extraEnv: { AGENT_DECK_BRIDGE_CONFIG: configPath },
   });

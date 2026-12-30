@@ -13,9 +13,11 @@ outbox/state/report files that the Agent Deck collector reads (read-only).
 | `queue-runner.config.example.json` | Example configuration (copy and edit) |
 | `dispatcher.mjs` | Optional task dispatcher (off by default): routes source queue cards into lanes |
 | `failure-triage.mjs` | Automatic failure triage: classify, split budget cards, retry transient, park with evidence |
+| `progress-events.mjs` | Immediate progress events (`progress-events.jsonl`), atomic heartbeat, replay reader |
 | `queue-runner.test.mjs` | Regression tests against a local stub API |
 | `dispatcher.test.mjs` | Dispatcher routing, safety and idempotency tests |
 | `failure-triage.test.mjs` | Failure classification, split, retry, parking, audit lineage and redaction tests |
+| `progress-events.test.mjs` | Progress event log, dedupe, replay, redaction, heartbeat and disabled no-op tests |
 
 ## Install
 
@@ -55,6 +57,9 @@ Environment variables override config values:
 | `AGENT_DECK_BRIDGE_MAX_ERROR_CHARS` | `500` | Report error cap |
 | `AGENT_DECK_BRIDGE_DISPATCHER_ENABLED` | unset (config) | `1`/`true` or `0`/`false` override for `dispatcher.enabled` |
 | `AGENT_DECK_BRIDGE_FAILURE_TRIAGE_ENABLED` | unset (config) | `1`/`true` or `0`/`false` override for `failureTriage.enabled` |
+| `AGENT_DECK_BRIDGE_WAITING_ALERT_MS` | `600000` (10 min) | Waiting-without-run alert threshold in ms; at/after it a waiting card is alerted with its reason (`waiting-<lane>.json` + queue-outbox `alerts`) and overdue retries / orphaned processed cards recover automatically |
+| `AGENT_DECK_BRIDGE_PROGRESS_EVENTS` | unset (config) | `1`/`true` or `0`/`false` override for `progressEvents.enabled`; disabled writes zero progress event/heartbeat files |
+| `AGENT_DECK_BRIDGE_HEARTBEAT_MS` | `15000` | Heartbeat write interval in ms for `progress-heartbeat.json` |
 
 Secrets are read only from the password file and are never written to logs,
 reports, outbox files, state or config examples.
@@ -189,7 +194,11 @@ into exactly one class and applies a deterministic policy:
   atomically to the lane's first queue file (existing cards kept, duplicate
   child ids never appended twice). When `floor(parentBudget / 2)` is below
   `minChildBudget` or `split_depth >= maxSplitDepth`, the card is parked with
-  evidence instead of split.
+  evidence instead of split. With `observedInputFloor: true` (default) the
+  split is also refused when the observed input tokens from the failed run are
+  greater than or equal to the child budget (`child_budget_below_observed_input`)
+  so children are never cut off without work; the parent parks with
+  `observed_input_tokens` / `child_budget` evidence.
 - **Transient retry**: the first transient failure stores
   `{attempt: 2, not_before, source_card_id, classification: "transient"}` in
   the lane state `retries` map; the same card stays pending and is not run
@@ -215,6 +224,64 @@ into exactly one class and applies a deterministic policy:
 - Test the real flow with
   `node --test bridge/queue-runner.test.mjs bridge/dispatcher.test.mjs bridge/isolation.test.mjs bridge/failure-triage.test.mjs`.
 
+## Immediate progress events and heartbeat (on by default)
+
+`progress-events.mjs` emits one immediate event per transition to the fixed
+safe append-only `progress-events.jsonl` in the bridge directory and keeps an
+atomic `progress-heartbeat.json` fresh, so the deck can report progress
+without sampling.
+
+Event types: `card_started` (card begins running, queue or inbox),
+`card_done`, `card_failed` (failed/timeout/limit/rejected/triaged
+parked/retrying/requeued-split with `classification` + `resolution`),
+`card_stuck` (waiting alert crosses `waitingAlertMs`, with
+`reason`/`waitedMs`/`blockedBy`), `queue_empty` (lane has no pending work,
+once per transition), `stop` (global or lane STOP detected once per
+transition, even when the queue is empty) and `disconnect` (manual shutdown
+on SIGINT/SIGTERM or the exported `recordBridgeDisconnect` helper, `reason`
+recorded).
+
+Event shape (camelCase, redacted/short, unused fields `null`; prompts,
+tokens and passwords are never stored):
+
+```json
+{
+  "id": "evt_4", "seq": 4, "type": "card_failed", "at": "2026-12-30T10:00:00.000Z",
+  "lane": "main", "cardId": "card-1", "state": "token-budget-exceeded",
+  "reason": "card-token-budget", "classification": "budget", "resolution": "parked",
+  "waitedMs": null, "blockedBy": null, "scope": null, "project": "repo-a"
+}
+```
+
+- `seq` is strictly monotonic and recovered by scanning the existing log on
+  every append; `id` is `evt_<seq>`. An optional `dedupeKey` prevents a
+  duplicate append of the same transition.
+- The log is bounded to the newest `maxEvents` entries (default `500`) via an
+  atomic temp + rename compaction; symlinks and non-regular files are never
+  followed or written.
+- `readProgressEvents({ dir, sinceSeq, limit })` returns
+  `{ events, latestSeq }` ordered by `seq`, skipping malformed lines and
+  deduping by id; `sinceSeq` replays only events with `seq > sinceSeq`, so a
+  consumer reconnects without duplicates.
+- Heartbeat `progress-heartbeat.json` is `{ at, pid, intervalMs, lanes }`,
+  written atomically on start and every `progressEvents.heartbeatMs`
+  (default `15000`, env `AGENT_DECK_BRIDGE_HEARTBEAT_MS`; the interval is
+  unref'd and cleared on shutdown). `readProgressHeartbeat(dir)` returns null
+  for missing/malformed/oversized/symlink files.
+- Config defaults: `{ "enabled": true, "heartbeatMs": 15000, "maxEvents": 500 }`.
+  With `enabled: false` (or `AGENT_DECK_BRIDGE_PROGRESS_EVENTS=0`) zero
+  progress event or heartbeat files are written and legacy behavior is
+  unchanged.
+- Deck/collector consumption (read-only): the collector (`1.2.0`+) reads
+  `progress-events.jsonl` + `progress-heartbeat.json`, pushes new events
+  immediately over SSE (`event: progress` with ids + refreshed snapshot),
+  keeps the stream alive with heartbeat comments, replays missed events on
+  reconnect via `Last-Event-ID`/`?since=<seq>` without duplicates, and
+  serves `/api/events?since=<seq>`; the deck updates live and keeps a
+  localized event log with heartbeat status. See `collector/README.md`.
+- Test the real flow with
+  `node --test bridge/progress-events.test.mjs bridge/queue-runner.test.mjs`.
+
 ## Budgets and token-saving filters
 
 - **Session context ceiling** (`sessionContextCeiling`, max `100000`): stops a
@@ -239,3 +306,17 @@ node --test bridge/queue-runner.test.mjs
 
 Tests spawn the real runner against a temporary directory and a local stub HTTP
 API; they never touch real repositories, real queue files or secrets.
+
+## Waiting watchdog
+
+A pending card that cannot start is tracked from its first waiting tick in the
+lane state (`waiting` map). Once it has waited `waitingAlertMs` (default 10
+minutes) without a run, `waiting-<lane>.json` and the queue-outbox `waiting`
+entry carry `alert: true`, `alert_reason`, `since`, `waited_ms` and
+`blocked_by`, the queue outbox gains an `alerts` list with the same reason, and
+the runner logs `ALERT card <id> waiting <time> without a run (<reason>)`.
+Recovery is automatic: a retry wait past the threshold is released and runs,
+an orphaned `processed` card with no report (crash between `markProcessed` and
+report write) is un-marked with reason `processed_without_result` and runs, and
+a card blocked by a live lock runs as soon as the holder releases it. STOP
+still pauses lanes without overriding the pause.

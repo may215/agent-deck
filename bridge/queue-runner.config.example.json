@@ -11,8 +11,12 @@
     "side",
     {
       "name": "qa",
-      "queueFiles": ["queue-qa.json"],
-      "inboxFiles": ["inbox-qa.json"],
+      "queueFiles": [
+        "queue-qa.json"
+      ],
+      "inboxFiles": [
+        "inbox-qa.json"
+      ],
       "outbox": "outbox-qa.json",
       "mirrorOutbox": [],
       "queueOutbox": "queue-outbox-qa.json",
@@ -33,8 +37,15 @@
     "retryDelayMs": 60000,
     "minChildBudget": 50000,
     "maxSplitDepth": 2,
-    "splitCount": 2
+    "splitCount": 2,
+    "observedInputFloor": true
   },
+  "progressEvents": {
+    "enabled": true,
+    "heartbeatMs": 15000,
+    "maxEvents": 500
+  },
+  "waitingAlertMs": 600000,
   "pollMs": 5000,
   "cardPollMs": 10000,
   "idleGraceMs": 20000,

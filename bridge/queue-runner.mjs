@@ -36,9 +36,16 @@ import {
   sanitizeRetryState,
   triageFailure,
 } from './failure-triage.mjs';
+import {
+  DEFAULT_PROGRESS_EVENTS_CONFIG,
+  appendProgressEvent,
+  normalizeProgressEventsConfig,
+  startProgressHeartbeat,
+} from './progress-events.mjs';
 
 export const MAX_SESSION_CONTEXT_TOKENS = 100000;
 export const DEFAULT_CARD_TOKEN_BUDGET = 250000;
+export const DEFAULT_WAITING_ALERT_MS = 10 * 60 * 1000;
 
 export const DEFAULT_FILTERS = Object.freeze({
   maxLogChars: 300,
@@ -63,6 +70,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   defaultTimeoutMinutes: 30,
   minTimeoutMinutes: 1,
   maxTimeoutMinutes: 120,
+  waitingAlertMs: DEFAULT_WAITING_ALERT_MS,
   filters: DEFAULT_FILTERS,
   dispatcher: Object.freeze({
     enabled: false,
@@ -70,6 +78,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     projectLanes: Object.freeze({}),
   }),
   failureTriage: DEFAULT_FAILURE_TRIAGE_CONFIG,
+  progressEvents: DEFAULT_PROGRESS_EVENTS_CONFIG,
 });
 
 export const LANES = Object.freeze({
@@ -482,10 +491,16 @@ export function loadConfig(env = process.env, argv = process.argv) {
     defaultTimeoutMinutes: positiveNumber(raw.defaultTimeoutMinutes, DEFAULT_CONFIG.defaultTimeoutMinutes, { min: 1, max: 120 }),
     minTimeoutMinutes: positiveNumber(raw.minTimeoutMinutes, DEFAULT_CONFIG.minTimeoutMinutes, { min: 1, max: 120 }),
     maxTimeoutMinutes: positiveNumber(raw.maxTimeoutMinutes, DEFAULT_CONFIG.maxTimeoutMinutes, { min: 1, max: 120 }),
+    waitingAlertMs: positiveNumber(
+      pick('AGENT_DECK_BRIDGE_WAITING_ALERT_MS', raw.waitingAlertMs, DEFAULT_CONFIG.waitingAlertMs),
+      DEFAULT_CONFIG.waitingAlertMs,
+      { min: 1 }
+    ),
     filters,
     lanes: normalizeLanes(raw.lanes),
     dispatcher: normalizeDispatcherConfig(raw.dispatcher, env),
     failureTriage: normalizeFailureTriageConfig(raw.failureTriage, env),
+    progressEvents: normalizeProgressEventsConfig(raw.progressEvents, env),
   };
 }
 
@@ -512,6 +527,44 @@ function log(lane, msg) {
   const c = cfg();
   const tag = lane ? `[${lane}] ` : '';
   console.log(`${new Date().toLocaleTimeString()} ${tag}${short(msg, c.filters.maxLogChars)}`);
+}
+
+// --- Immediate progress events (append-only, disabled = no-op) ------------
+let BRIDGE_HEARTBEAT = null;
+
+function emitProgressEvent(input) {
+  const c = cfg();
+  try {
+    return appendProgressEvent(c.dir, input, c.progressEvents ?? {});
+  } catch {
+    return null;
+  }
+}
+
+export function stopBridgeHeartbeat() {
+  if (!BRIDGE_HEARTBEAT) return;
+  try { BRIDGE_HEARTBEAT.stop(); } catch {}
+  BRIDGE_HEARTBEAT = null;
+}
+
+// Records a manual/process disconnect event (SIGINT/SIGTERM handler or a
+// caller/test helper): `{type: 'disconnect', reason, ...}` in the fixed safe
+// progress-events.jsonl log. Disabled progress events are a no-op (null).
+export function recordBridgeDisconnect(reason = 'shutdown', options = {}) {
+  stopBridgeHeartbeat();
+  const config = options.config ?? cfg();
+  const progress = normalizeProgressEventsConfig(config?.progressEvents ?? {}, {});
+  const dir = options.dir ?? config?.dir;
+  try {
+    return appendProgressEvent(dir, {
+      type: 'disconnect',
+      lane: options.lane ?? null,
+      scope: options.scope ?? 'bridge',
+      reason: String(reason ?? 'shutdown'),
+    }, progress);
+  } catch {
+    return null;
+  }
 }
 
 function writeJson(path, obj) {
@@ -610,6 +663,17 @@ function writeReport(lane, id, out) {
   for (const p of reportPaths(lane, id)) writeJson(p, payload);
 }
 
+function sanitizeWaitingSince(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, since] of Object.entries(raw)) {
+    if (typeof id !== 'string' || !id || id.length > 80) continue;
+    const ms = typeof since === 'string' ? Date.parse(since) : NaN;
+    if (Number.isFinite(ms)) out[id] = new Date(ms).toISOString();
+  }
+  return out;
+}
+
 function statePath(lane) { return join(cfg().dir, lane.state); }
 function loadState(lane) {
   const c = cfg();
@@ -634,6 +698,7 @@ function loadState(lane) {
   if (!Array.isArray(state.processed)) state.processed = [];
   if (!Array.isArray(state.rejected)) state.rejected = [];
   state.retries = sanitizeRetryState(state.retries);
+  state.waiting = sanitizeWaitingSince(state.waiting);
   return state;
 }
 function saveState(lane, state) { writeJson(statePath(lane), state); }
@@ -742,9 +807,162 @@ function acquireDirLock(lane, card) {
 
 // --- Waiting / rejection reporting --------------------------------------
 const waitingLogKeys = new Set();
-function writeWaiting(lane, waiting) {
-  writeJson(join(cfg().dir, `waiting-${lane.name}.json`), { lane: lane.name, updated_at: now(), waiting });
+const waitingAlertLogKeys = new Set();
+
+// Progress-event transitions: `stop` and `queue_empty` are emitted once per
+// transition (not every poll). STOP files are tracked by mtime/size so a
+// restart with the same STOP file does not duplicate the event; a removed
+// STOP re-arms the transition.
+const stopTransitionKeys = new Set();
+const emptyLaneKeys = new Set();
+
+function stopFileStat(p) {
+  try { return statSync(p); } catch { return null; }
 }
+
+function emitStopTransitions(lane) {
+  const c = cfg();
+  const gs = stopFileStat(globalStopPath());
+  if (gs) {
+    const stamp = `${gs.mtimeMs}:${gs.size}`;
+    const seenKey = `global:${stamp}`;
+    if (!stopTransitionKeys.has(seenKey)) {
+      stopTransitionKeys.add(seenKey);
+      emitProgressEvent({
+        type: 'stop',
+        scope: 'global',
+        state: 'stopped',
+        reason: 'global_stop',
+        dedupeKey: `stop:global:${stamp}`,
+      });
+    }
+  } else {
+    for (const k of [...stopTransitionKeys]) if (k.startsWith('global:')) stopTransitionKeys.delete(k);
+  }
+  const ls = stopFileStat(laneStopPath(lane));
+  if (ls) {
+    const stamp = `${ls.mtimeMs}:${ls.size}`;
+    const seenKey = `lane:${lane.name}:${stamp}`;
+    if (!stopTransitionKeys.has(seenKey)) {
+      stopTransitionKeys.add(seenKey);
+      emitProgressEvent({
+        type: 'stop',
+        lane: lane.name,
+        scope: 'lane',
+        state: 'stopped',
+        reason: 'lane_stop',
+        dedupeKey: `stop:lane:${lane.name}:${stamp}`,
+      });
+    }
+  } else {
+    const prefix = `lane:${lane.name}:`;
+    for (const k of [...stopTransitionKeys]) if (k.startsWith(prefix)) stopTransitionKeys.delete(k);
+  }
+  if (gs || ls) emptyLaneKeys.delete(lane.name);
+  return !!(gs || ls);
+}
+
+function emitQueueEmpty(lane) {
+  if (emptyLaneKeys.has(lane.name)) return null;
+  emptyLaneKeys.add(lane.name);
+  return emitProgressEvent({
+    type: 'queue_empty',
+    lane: lane.name,
+    scope: 'lane',
+    state: 'empty',
+    reason: 'no_pending_work',
+  });
+}
+
+function clearQueueEmpty(lane) {
+  emptyLaneKeys.delete(lane.name);
+}
+
+function waitingAlertThresholdMs() {
+  const v = Number(cfg().waitingAlertMs);
+  return Number.isFinite(v) && v > 0 ? v : DEFAULT_WAITING_ALERT_MS;
+}
+
+function formatWait(ms) {
+  const totalSec = Math.max(0, Math.round(Number(ms) / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  return `${Math.floor(totalSec / 60)}m`;
+}
+
+function writeWaiting(lane, waiting, alerts = []) {
+  writeJson(join(cfg().dir, `waiting-${lane.name}.json`), {
+    lane: lane.name,
+    updated_at: now(),
+    waiting,
+    alerts: Array.isArray(alerts) ? alerts : [],
+  });
+}
+
+function clearWaitingSince(state, id) {
+  if (!state || !state.waiting || typeof state.waiting !== 'object') return false;
+  if (!Object.prototype.hasOwnProperty.call(state.waiting, id)) return false;
+  delete state.waiting[id];
+  return true;
+}
+
+// A pending card that cannot start is tracked from its first waiting tick.
+// Crossing `waitingAlertMs` (10 minutes by default) marks the entry with
+// `alert: true` and the exact reason, and the runner recovers what it can
+// (stale processed markers, overdue retry waits); a card blocked by a live
+// lock keeps the alert with its holder and runs as soon as the lock frees.
+function annotateWaiting(lane, state, card, entry, nowMs) {
+  const id = cardIdentity(card);
+  if (!state.waiting || typeof state.waiting !== 'object' || Array.isArray(state.waiting)) state.waiting = {};
+  if (!state.waiting[id]) {
+    state.waiting[id] = new Date(nowMs).toISOString();
+    saveState(lane, state);
+  }
+  const since = state.waiting[id];
+  const sinceMs = Date.parse(since);
+  const waitedMs = Number.isFinite(sinceMs) ? Math.max(0, nowMs - sinceMs) : 0;
+  entry.since = since;
+  entry.waited_ms = waitedMs;
+  if (waitedMs >= waitingAlertThresholdMs()) {
+    const reason = entry.reason || 'waiting_without_run';
+    entry.alert = true;
+    entry.alert_reason = reason;
+    entry.waited_minutes = Math.max(1, Math.floor(waitedMs / 60000));
+    const key = `${lane.name}:${id}:${reason}:${since}`;
+    if (!waitingAlertLogKeys.has(key)) {
+      waitingAlertLogKeys.add(key);
+      const holder = entry.blocked_by
+        ? ` held_by=${entry.blocked_by.lane || '?'}/${entry.blocked_by.card_id || '?'}`
+        : '';
+      log(lane.name, `ALERT card ${id} waiting ${formatWait(waitedMs)} without a run (${reason})${holder}`);
+      emitProgressEvent({
+        type: 'card_stuck',
+        lane: lane.name,
+        cardId: id,
+        state: 'waiting',
+        reason,
+        waitedMs,
+        blockedBy: entry.blocked_by ?? null,
+        project: card?.directory ? projectFromDirectory(card.directory) : null,
+        dedupeKey: `stuck:${key}`,
+      });
+    }
+  }
+  return entry;
+}
+
+function waitingAlertOf(lane, entry) {
+  if (!entry || entry.alert !== true) return null;
+  return {
+    id: entry.id,
+    card_id: entry.id,
+    lane: lane.name,
+    reason: entry.alert_reason || entry.reason || 'waiting_without_run',
+    since: entry.since ?? null,
+    waited_ms: entry.waited_ms ?? 0,
+    blocked_by: entry.blocked_by ?? null,
+  };
+}
+
 function reportWaiting(lane, card, holder, reason) {
   const key = `${lane.name}:${card.id}:${holder?.lane || ''}:${holder?.card_id || ''}:${reason}`;
   if (!waitingLogKeys.has(key)) {
@@ -790,6 +1008,19 @@ function rejectCard(card, lane, state, reason, error) {
   writeReport(lane, reportId, out);
   log(lane.name, `card ${rawId} rejected (${reason})`);
   return out;
+}
+
+function rejectedOutcomeEvent(lane, out) {
+  return {
+    type: 'card_failed',
+    lane: lane.name,
+    cardId: out.id,
+    state: 'rejected',
+    reason: out.reason,
+    resolution: 'rejected',
+    project: out.project ?? null,
+    dedupeKey: `rejected:${lane.name}:${out.id}:${out.reason}`,
+  };
 }
 
 // --- Card execution -------------------------------------------------------
@@ -971,8 +1202,52 @@ function applyFailureTriage(card, lane, state, out) {
   return outboxOut;
 }
 
-async function runOne(card, lane, state) {
+// Builds the progress event input for a finished card: card_done for terminal
+// `done`, card_failed for failed/timeout/limit states (with triage
+// classification + resolution when present). Emitted by the caller after the
+// lane outbox summary is updated so readers never see a stale `running` state.
+function cardOutcomeEvent(card, lane, out, final) {
+  if (!out || typeof out !== 'object') return null;
+  const project = out.project ?? (card?.directory ? projectFromDirectory(card.directory) : null);
+  if (out.state === 'done') {
+    return {
+      type: 'card_done',
+      lane: lane.name,
+      cardId: card.id,
+      state: 'done',
+      resolution: 'done',
+      project,
+    };
+  }
+  if (out.state === 'stopped') return null;
+  const state = typeof out.state === 'string' && out.state ? out.state : 'failed';
+  const triagedState = final && typeof final.state === 'string' ? final.state : null;
+  const resolution = triagedState && triagedState !== state ? triagedState : 'failed';
+  const classification = final?.triage?.classification ?? null;
+  let reason = out.error ?? out.limit_reason ?? out.reason ?? null;
+  if (!reason && state === 'timeout') reason = 'timeout';
+  return {
+    type: 'card_failed',
+    lane: lane.name,
+    cardId: card.id,
+    state,
+    reason,
+    classification,
+    resolution,
+    project,
+  };
+}
+
+async function runOne(card, lane, state, scope = 'queue') {
   const c = cfg();
+  emitProgressEvent({
+    type: 'card_started',
+    lane: lane.name,
+    cardId: card.id,
+    state: 'running',
+    scope,
+    project: projectFromDirectory(card.directory),
+  });
   markProcessed(state, card.id);
   saveState(lane, state);
   let out;
@@ -993,7 +1268,8 @@ async function runOne(card, lane, state) {
     writeReport(lane, card.id, out);
     log(lane.name, `card ${card.id} failed: ${short(err, c.filters.maxErrorChars)}`);
   }
-  return applyFailureTriage(card, lane, state, out);
+  const final = applyFailureTriage(card, lane, state, out);
+  return { result: final, outcome: cardOutcomeEvent(card, lane, out, final) };
 }
 
 // A pending card with a transient retry entry is not run before `not_before`.
@@ -1028,81 +1304,153 @@ function pushResult(summary, result) {
 async function tickLane(lane, state) {
   const queue = readLaneQueue(lane);
   const cards = Array.isArray(queue?.cards) ? queue.cards : [];
-  const pending = cards.filter((c) => !state.processed.includes(cardIdentity(c)));
+  emitStopTransitions(lane);
 
   if (queue && (queue.queueId || cards.length > 0)) {
     const summary = readQueueSummary(lane, queue.queueId ?? null);
     summary.waiting = [];
+    summary.alerts = [];
     summary.updated_at = now();
     writeLaneQueueOutbox(lane, summary);
 
+    const nowMs = Date.now();
+    const resultIds = new Set((Array.isArray(summary.results) ? summary.results : []).map((r) => r && r.id));
+    const reportExists = (id) => reportPaths(lane, id).some((p) => existsSync(p));
+    const pending = cards.filter((c) => !state.processed.includes(cardIdentity(c)));
+    const alerts = [];
+    const pushAlert = (entry) => {
+      const alert = waitingAlertOf(lane, entry);
+      if (alert) alerts.push(alert);
+      return alert;
+    };
+
+    // Auto-recovery 1: a card left in state.processed by a crash between
+    // markProcessed and report write has no report and no result, so it would
+    // otherwise appear as waiting forever. After the waiting threshold it is
+    // un-marked, alerted with the reason, and run in this tick.
+    const orphans = cards.filter((c) => {
+      if (!c || typeof c.id !== 'string' || !c.id) return false;
+      const id = cardIdentity(c);
+      return state.processed.includes(id) && !resultIds.has(id) && !reportExists(c.id);
+    });
+    for (const card of orphans) {
+      const id = cardIdentity(card);
+      const entry = annotateWaiting(lane, state, card, {
+        id: card.id, state: 'waiting', reason: 'processed_without_result',
+      }, nowMs);
+      if (entry.alert) {
+        state.processed = state.processed.filter((x) => x !== id);
+        clearWaitingSince(state, id);
+        saveState(lane, state);
+        pushAlert(entry);
+        log(lane.name, `card ${id} recovered (processed_without_result) after ${formatWait(entry.waited_ms)}`);
+        if (!pending.some((c) => cardIdentity(c) === id)) pending.unshift(card);
+      } else {
+        summary.waiting.push(entry);
+      }
+    }
+
     for (const card of pending) {
+      const id = cardIdentity(card);
       if (isStopped(lane)) {
         summary.state = 'stopped';
         summary.updated_at = now();
+        summary.alerts = alerts;
         writeLaneQueueOutbox(lane, summary);
-        writeWaiting(lane, summary.waiting);
+        writeWaiting(lane, summary.waiting, alerts);
         return;
       }
-      const waitRetry = retryWaitEntry(card, state);
+      let waitRetry = retryWaitEntry(card, state);
       if (waitRetry) {
-        summary.waiting.push({
+        const entry = annotateWaiting(lane, state, card, {
           id: card.id,
           state: 'waiting',
           reason: 'retry_not_before',
           not_before: waitRetry.not_before,
           attempt: waitRetry.attempt,
-        });
-        continue;
+        }, nowMs);
+        if (entry.alert) {
+          // Auto-recovery 2: a retry wait over the threshold is released so
+          // the card runs now instead of waiting without a run past 10m.
+          clearRetry(state, card.id);
+          clearWaitingSince(state, id);
+          saveState(lane, state);
+          pushAlert(entry);
+          log(lane.name, `card ${id} recovered (retry_not_before) after ${formatWait(entry.waited_ms)}`);
+          waitRetry = null;
+        } else {
+          summary.waiting.push(entry);
+          continue;
+        }
       }
       const v = validateCard(card);
       if (!v.ok) {
+        if (clearWaitingSince(state, id)) saveState(lane, state);
         const out = rejectCard(card, lane, state, v.reason, v.error);
         pushResult(summary, out);
         writeLaneQueueOutbox(lane, summary);
+        emitProgressEvent(rejectedOutcomeEvent(lane, out));
         continue;
       }
       const laneLock = acquireLaneLock(lane, card);
       if (!laneLock.ok) {
-        summary.waiting.push(reportWaiting(lane, card, laneLock.holder, 'lane_locked'));
+        const entry = annotateWaiting(lane, state, card, reportWaiting(lane, card, laneLock.holder, 'lane_locked'), nowMs);
+        pushAlert(entry);
+        summary.waiting.push(entry);
         continue;
       }
       const dirLock = acquireDirLock(lane, card);
       if (!dirLock.ok) {
         releaseFileLock(laneLock);
-        summary.waiting.push(reportWaiting(lane, card, dirLock.holder, 'directory_locked'));
+        const entry = annotateWaiting(lane, state, card, reportWaiting(lane, card, dirLock.holder, 'directory_locked'), nowMs);
+        pushAlert(entry);
+        summary.waiting.push(entry);
         continue;
       }
+      if (clearWaitingSince(state, id)) saveState(lane, state);
       let result;
+      let outcome = null;
       try {
-        result = await runOne(card, lane, state);
+        const ran = await runOne(card, lane, state, 'queue');
+        result = ran.result;
+        outcome = ran.outcome;
       } finally {
         releaseFileLock(dirLock);
         releaseFileLock(laneLock);
       }
       pushResult(summary, result);
       writeLaneQueueOutbox(lane, summary);
+      if (outcome) emitProgressEvent(outcome);
     }
 
     const remaining = cards.filter((c) => !state.processed.includes(cardIdentity(c)));
     if (isStopped(lane)) summary.state = 'stopped';
     else if (remaining.length === 0) summary.state = 'done';
     else summary.state = 'running';
+    summary.alerts = alerts;
     summary.updated_at = now();
     writeLaneQueueOutbox(lane, summary);
-    writeWaiting(lane, summary.waiting);
+    writeWaiting(lane, summary.waiting, alerts);
+    if (isStopped(lane)) clearQueueEmpty(lane);
+    else if (remaining.length === 0) emitQueueEmpty(lane);
+    else clearQueueEmpty(lane);
     return;
   }
 
   // No pending queue cards: clear stale waiting report and fall back to inbox.
   if (queue) writeWaiting(lane, []);
   const card = readLaneInbox(lane);
-  if (!card) return;
-  if (state.processed.includes(cardIdentity(card))) return;
   if (isStopped(lane)) return;
-  if (retryWaitEntry(card, state)) return;
+  if (!card) { emitQueueEmpty(lane); return; }
+  if (state.processed.includes(cardIdentity(card))) { emitQueueEmpty(lane); return; }
+  if (retryWaitEntry(card, state)) { clearQueueEmpty(lane); return; }
+  clearQueueEmpty(lane);
   const v = validateCard(card);
-  if (!v.ok) { rejectCard(card, lane, state, v.reason, v.error); return; }
+  if (!v.ok) {
+    const out = rejectCard(card, lane, state, v.reason, v.error);
+    emitProgressEvent(rejectedOutcomeEvent(lane, out));
+    return;
+  }
   const laneLock = acquireLaneLock(lane, card);
   if (!laneLock.ok) { reportWaiting(lane, card, laneLock.holder, 'lane_locked'); return; }
   const dirLock = acquireDirLock(lane, card);
@@ -1120,7 +1468,8 @@ async function tickLane(lane, state) {
     return;
   }
   try {
-    await runOne(card, lane, state);
+    const ran = await runOne(card, lane, state, 'inbox');
+    if (ran.outcome) emitProgressEvent(ran.outcome);
   } finally {
     releaseFileLock(dirLock);
     releaseFileLock(laneLock);
@@ -1176,6 +1525,7 @@ export function startBridge(config = loadConfig()) {
     lanes: normalizeLanes(config?.lanes),
     dispatcher: normalizeDispatcherConfig(config?.dispatcher, {}),
     failureTriage: normalizeFailureTriageConfig(config?.failureTriage, {}),
+    progressEvents: normalizeProgressEventsConfig(config?.progressEvents, {}),
   };
   ACTIVE = normalized;
   AUTH = null;
@@ -1183,6 +1533,13 @@ export function startBridge(config = loadConfig()) {
     throw new Error('password file not found (set AGENT_DECK_BRIDGE_PASSWORD_FILE)');
   }
   mkdirSync(normalized.dir, { recursive: true });
+  stopBridgeHeartbeat();
+  BRIDGE_HEARTBEAT = startProgressHeartbeat({
+    dir: normalized.dir,
+    config: normalized.progressEvents,
+    lanes: normalized.lanes.map((l) => l.name),
+    pid: process.pid,
+  });
   console.log(`Agent Deck queue runner (lanes: ${normalized.lanes.map((l) => l.name).join(', ')}) ready (Ctrl+C to stop)...`);
   return Promise.all(normalized.lanes.map((lane) => laneLoop(lane, normalized)));
 }
@@ -1190,6 +1547,15 @@ export function startBridge(config = loadConfig()) {
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const config = loadConfig();
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    recordBridgeDisconnect(`signal:${signal}`, { config });
+    process.exit(0);
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
   startBridge(config).catch((err) => {
     console.error(`queue-runner failed: ${short(err, config.filters.maxErrorChars)}`);
     process.exitCode = 1;

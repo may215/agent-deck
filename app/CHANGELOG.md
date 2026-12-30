@@ -2,6 +2,30 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [2.4.0] - 2026-12-30 (Immediate Progress Events)
+### Added
+- **Live deck updates over SSE** (`server.ts`, `src/App.tsx`, `src/data/liveStream.ts`): when live collector data is active (not demo/simulated) the app subscribes to `/api/stream` via `EventSource`; `snapshot` events are applied immediately through `applyCollectorSnapshot` + `reconcileSnapshotTotals` (no 5s sampling delay) and `progress` events append to the visible event log deduped by event id. The proxy forwards the query string (`since`) and `Last-Event-ID` header unchanged to the collector and proxies read-only `/api/events` with the same auth semantics; 5s polling stays only as a fallback when the stream is unavailable; stale/error handling and locale/screen persistence stay intact.
+- **Progress events log + heartbeat** (`src/screens/OverviewScreen.tsx`, `src/types/snapshot.ts`, `src/lib/collectorAdapter.ts`, `src/i18n/translations.ts`): Overview shows a localized "Progress events / אירועי התקדמות" panel (`data-progress-events`, `data-event-type`) with started, done, failed, stuck, queue empty, STOP and disconnect labels, card/lane/time, and heartbeat alive/age. Adapter maps `progressEvents` and `bridgeHeartbeat` null-safely, dedupes by id, preserves order and clears demo values on live snapshots; unknown event types, duplicate ids, malformed SSE data and heartbeats never create fake events; empty log shows a localized empty state.
+- **Collector 1.2.0 features surfaced by the deck:** immediate `progress` SSE frames (`id: <event id>`), stream heartbeat comments, `Last-Event-ID`/`since` replay without duplicates, `/api/events?since=<seq>`.
+- **Regression tests:** `tests/liveProgress.test.ts` (live-stream parser/merge/dedupe/reconnect helpers, adapter null-safety + dedupe, SSR event log render with done/failed/stuck events and HE/EN parity, App wiring source check, proxy forwarding of headers/query/events).
+- Version bumped to `2.4.0`.
+
+## [2.3.0] - 2026-12-30 (Waiting-Card Watchdog)
+### Added
+- **Waiting-stuck alerts:** the deck maps collector `waiting-stuck` alerts to a dedicated alert kind and localized title ("Card Waiting Without a Run" / "כרטיס ממתין ללא ריצה") with the collector's reason/holder detail.
+- **Bridge + collector recovery:** cards waiting without a run past 10 minutes alert with a reason and recover automatically (overdue retry released, orphan processed marker cleared, locked card runs when lock frees) — regression tests in `bridge/queue-runner.test.mjs` and `collector/test/waitingAlert.test.js`.
+- Version bumped to `2.3.0`.
+
+## [2.2.0] - 2026-12-30 (Lessons & Prevention)
+### Added
+- **Lessons panel** on Overview (`src/data/lessons.ts`, `src/screens/OverviewScreen.tsx`, `tests/lessons.test.ts`): one lesson per today failure (token budget, collector 502, needs-me classification, locale reset, cards cut off without work) with root cause, fix, regression test, prevention rule and prevention status badge (HE/EN).
+### Fixed & Prevented
+- **Collector 502:** proxy timeout/retry + last-good stale cache (`X-Collector-Stale`); app keeps stale snapshot visible; guard lock + health-probe restart (`tests/collectorRecovery.test.ts`, `tests/snapshotFreshness.test.ts`).
+- **Needs-me classification:** explicit verification only, current-day failures only, healthy cards never flagged (`tests/needsMeClassification.test.ts`).
+- **Language reset on refresh:** persisted locale + active screen via `uiStateStore.ts` (`tests/uiStatePersistence.test.ts`).
+- **Token budget & truncated cards:** observed-input budget floor parks unworkable cards with evidence instead of splitting into doomed children (`bridge/failure-triage.test.mjs`).
+- Version bumped to `2.2.0`.
+
 ## [2.1.0] - 2026-12-30 (Delta Plan Complete: Deltas 1–10)
 ### Added
 - **Delta 1 — Per-Provider/Model Quotas & Kill Switch** (`src/lib/quotasAndContext.ts`, `MetricsGraphsScreen.tsx`, `SettingsScreen.tsx`): 5-hour & weekly `providerQuotas[]` gauges with burn-down & hours-to-empty forecast, once-per-crossing `70/85/95%` alert detection (`detectQuotaThresholdCrossings`), manual quota limit overrides in Settings, and an honest disabled Read-Only `v1` STOP kill-switch button until `v2` Control Mode is armed.

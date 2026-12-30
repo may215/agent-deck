@@ -110,7 +110,7 @@ test('happy path: sends Bearer token from tokenEnv and merges remote cards, sess
   const q = await makeQueueDir({
     sessions: [{ id: 's-local', title: 'Local session', parentId: null, contextPercent: 9 }],
   });
-  process.env.DECK_TEST_TOKEN = 'tok-secret-abc123';
+  process.env.DECK_TEST_TOKEN = 'tok-secret-abc123'; // gitleaks:allow
   try {
     const snap = await collectSnapshot({
       queueDir: q.dir,

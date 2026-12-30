@@ -226,7 +226,7 @@ export interface AgentSession {
 export interface DeckAlert {
   id: string;
   severity: 'warning' | 'error' | 'info';
-  kind: 'parked-decision' | 'unverified-done' | 'stale' | 'host';
+  kind: 'parked-decision' | 'unverified-done' | 'waiting-stuck' | 'stale' | 'host';
   titleKey: string;
   cardId: string | null;
   cardTitle: string | null;
@@ -531,6 +531,57 @@ export interface ControlAuditEntry {
   undoneByAuditId?: string | null;
 }
 
+export type ProgressEventType =
+  | 'card_started'
+  | 'card_done'
+  | 'card_failed'
+  | 'card_stuck'
+  | 'queue_empty'
+  | 'stop'
+  | 'disconnect';
+
+export const PROGRESS_EVENT_TYPES: readonly ProgressEventType[] = [
+  'card_started',
+  'card_done',
+  'card_failed',
+  'card_stuck',
+  'queue_empty',
+  'stop',
+  'disconnect',
+];
+
+export interface ProgressEventBlockedBy {
+  lane: LaneId | null;
+  cardId: string | null;
+}
+
+// Immediate bridge progress event (Card 17/18/19), mapped null-safely by the adapter.
+export interface ProgressEvent {
+  id: string;
+  seq: number;
+  type: ProgressEventType;
+  at: string | null;
+  lane: LaneId | null;
+  cardId: string | null;
+  state: string | null;
+  reason: string | null;
+  classification: string | null;
+  resolution: string | null;
+  waitedMs: number | null;
+  blockedBy: ProgressEventBlockedBy | null;
+  scope: string | null;
+  project: string | null;
+}
+
+// Bridge heartbeat carried by the collector snapshot (`null` when never reported).
+export interface BridgeHeartbeat {
+  at: string;
+  ageSec: number;
+  alive: boolean;
+  intervalMs: number;
+  lanes: LaneId[];
+}
+
 export interface SnapshotHealth {
   hostReachable: boolean;
   opencodeVersion: string | null;
@@ -564,4 +615,6 @@ export interface AgentDeckSnapshot {
   sankeyFlows?: SankeyEdgeRecord[];
   hosts?: HostNodeSummary[];
   collectorDiagnostics?: CollectorDiagnostics;
+  progressEvents?: ProgressEvent[];
+  bridgeHeartbeat?: BridgeHeartbeat | null;
 }
