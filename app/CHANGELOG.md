@@ -2,6 +2,37 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [2.1.0] - 2026-12-30 (Delta Plan Complete: Deltas 1–10)
+### Added
+- **Delta 1 — Per-Provider/Model Quotas & Kill Switch** (`src/lib/quotasAndContext.ts`, `MetricsGraphsScreen.tsx`, `SettingsScreen.tsx`): 5-hour & weekly `providerQuotas[]` gauges with burn-down & hours-to-empty forecast, once-per-crossing `70/85/95%` alert detection (`detectQuotaThresholdCrossings`), manual quota limit overrides in Settings, and an honest disabled Read-Only `v1` STOP kill-switch button until `v2` Control Mode is armed.
+- **Delta 2 — Per-Session Context Composition** (`SessionDetailDrawer.tsx`, `src/lib/quotasAndContext.ts`): Stacked `history / files / tools / system` context breakdown summing strictly to `context.used`, `>=80%` amber warnings, compaction prediction badges, and Top Context Files inspection.
+- **Delta 3 — Per-Card Read-Only Git Changes & PR** (`CardDetailDrawer.tsx`, `src/lib/quotasAndContext.ts`): Branch, PR link, file/addition/deletion diff stats, recent commits, and CI check status with guaranteed `readOnlyVerified: true` and automatic secret path redaction (`redactSecretPaths`).
+- **Delta 4 — History Timeline Scrubber, Overnight Report, Compare Deltas & Retention** (`HistoryOpsScreen.tsx`, `src/lib/historyCompare.ts`): Stored `snapshotHistory[]` scrubber, deterministic `buildOvernightReport()`, baseline delta annotations in the 3-session compare table (`computeSessionCompareDeltas`), `historyRetentionDays` setting with `applyHistoryRetention()` purge, and History JSON export.
+- **Delta 5 — Safe Config Health Probes** (`src/lib/historyCompare.ts`, `HistoryOpsScreen.tsx`): Mirrored `health.checks[]`, `lastCheckedAt` timestamps, crash-safe `runSafeConfigProbe()` returning `'fail'` with fix hint on errors, and `getConfigCheckStaleAgeSec()`.
+- **Delta 6 — Universal Adapter Fixtures & Normalizers** (`src/lib/adapterFixtures.ts`): Fictional fixtures & normalizers for Claude Code (`normalizeClaudeCodeFixture`), Codex (`normalizeCodexFixture`), and generic `queue.json` (`normalizeGenericQueueFixture`) producing valid, reconciled `AgentDeckSnapshot` (`contract 1.x`).
+- **Delta 7 — Remote Host Token Verification & Two-Host Merge** (`src/lib/multiAdapterHosts.ts`): `verifyHostPushToken()` and `mergeRemoteHostSnapshots()` enforcing localhost/Tailscale endpoint posture, rejecting bad tokens/unsafe endpoints, merging multi-host counts cleanly, and surfacing stale hosts.
+- **Delta 8 — Messaging Routing Engine & Matrix** (`src/lib/messagingEngine.ts`, `SettingsScreen.tsx`): `evaluateMessagingDispatch()` + overnight-wrapping `isWithinQuietHours()`, routing matrix UI, dedupe/cooldown enforcement, Shabbat pause parity, and strict zero-secret payload sanitization.
+- **Delta 9 — Control Plane 15-Second Undo Window** (`src/lib/controlPlane.ts`, `ControlMcpScreen.tsx`, `App.tsx`): Reversible `v2` actions expose a live `15s` Undo action button restoring the previous snapshot and recording an immutable `'undo-control'` audit entry.
+- **Delta 10 — Command Palette, Cost Forecast/Anomalies & Launch Docs** (`src/components/CommandPalette.tsx`, `src/lib/metricsAnalytics.ts`, `docs/ADAPTER_SDK.md`, `docs/LAUNCH_PACK.md`): Full keyboard `Cmd/Ctrl+K` Command Palette, 30-day cost forecast & anomaly alerts card, Adapter SDK documentation, Product Hunt & launch pack, and full `tests/deltaPlan.test.ts` regression coverage across all 10 Deltas.
+
+## [2.0.0] - 2026-12-30 (Forward Plan Stages B–F: Collector Depth, Multi-Tool, Remote Hosts, Guarded v2 Control & MCP)
+### Added
+- **Collector Depth & Transport Security (`Stage B & D`)**:
+  - Added `CollectorDiagnostics` (`opencodeDbReadable`, `opencodeServeUp`, `historyStoreType`, `adaptersActive`, `securityPosture`, `mcpServerEnabled`, `aiAnalyzeEnabled`) in Overview & Settings.
+  - Extended `getSnapshot()` (`src/data/getSnapshot.ts`) to support HTTP/HTTPS `'collector'` fetch against `<collectorUrl>/api/snapshot` while keeping reconciled Demo snapshot as default.
+  - Added `isLocalOrTailscaleEndpoint()` and `redactSensitiveText()` (`src/lib/multiAdapterHosts.ts`) with live endpoint posture validation in Settings → Collector Readiness.
+- **Universal Multi-Tool Adapters (`Stage C`)**:
+  - Added `AgentSourceTool` (`opencode`, `claude-code`, `codex`, `generic-queue`) support across cards, sessions, `summarizeByTool()` Overview widget, tool badges, and `toolFilter` selectors in Queue Board & Sessions.
+  - Added `validateGenericQueuePayload()` schema validator and documented adapter integration in `docs/ADAPTERS.md`.
+- **Multi-Host & Tailscale Visibility (`Stage D`)**:
+  - Added `HostNodeSummary[]` (`mac-studio-local` via Localhost, `eu-vps-tailscale` via Tailscale, `ci-runner-push` via Signed Push) with heartbeat age, transport capsules, `getStaleHosts()` amber alerts, and `hostFilter` selectors in Queue Board & Sessions.
+- **Guarded v2 Control Plane, Audit Log & MCP Inspector (`Stage E`)**:
+  - Preserved **Read-only v1** as the strict default lock (`v2Armed = false` in `App.tsx`, locked footer actions in `CardDetailDrawer.tsx`, `Read-only v1` badge in `AppShell.tsx`).
+  - Added `ControlMcpScreen` (`src/screens/ControlMcpScreen.tsx`), `ControlConfirmModal` (`src/components/ControlConfirmModal.tsx`), and `applyConfirmedControlAction()` (`src/lib/controlPlane.ts`) gating all 7 mutations (`approve-permission`, `deny-permission`, `stop-card`, `steer-card`, `toggle-kill-switch`, `pause-queue`, `resume-queue`) behind explicit arming, modal confirmation, and non-empty audit reason, logging immutable entries with redacted text.
+  - Added read-only MCP **"Ask the Deck"** inspector (`evaluateMcpDeckQuery()`) routing deterministic agent, token/quota, host, and audit queries with optional AI analyze strictly `OFF` by default (`aiUsed: false`).
+- **Roadmap & Adapter Documentation (`Stage F`)**:
+  - Added `docs/ROADMAP.md` and `docs/ADAPTERS.md`, updated `docs/API.md` and `README.md`, bumped to `v2.0.0`, and added `tests/forwardPlanStages.test.ts`.
+
 ## [1.1.0] - 2026-12-30 (Stage 7 Operational Expansion + UI & Locale Fixes)
 ### Fixed
 - **Top-bar Simulate-live label parity**: Eliminated the duplicate `"Simulate live"` label in English (`AppShell.tsx` + `src/lib/topBarControls.ts`) so the status capsule shows `"Live · Mock snapshot"` / `"Paused · Stale data"` while only one toggle button renders `"Simulate live (Demo)"` / `"Stop live demo"`.

@@ -1,23 +1,88 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="deckBg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#818CF8" />
-      <stop offset="45%" stop-color="#4F46E5" />
-      <stop offset="100%" stop-color="#1E1B4B" />
+    <linearGradient id="bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="46%" stop-color="#3730A3" />
+      <stop offset="100%" stop-color="#0D0E2E" />
     </linearGradient>
-    <linearGradient id="deckRim" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9" />
-      <stop offset="100%" stop-color="#A5B4FC" stop-opacity="0.25" />
+    <radialGradient id="glowCyan" cx="0.26" cy="0.24" r="0.62">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="0.82" cy="0.78" r="0.58">
+      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#A855F7" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="rim" x1="256" y1="20" x2="256" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="50%" stop-color="#A5B4FC" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.35" />
     </linearGradient>
-    <linearGradient id="deckPane" x1="112" y1="112" x2="400" y2="400" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42" />
-      <stop offset="100%" stop-color="#E0E7FF" stop-opacity="0.08" />
+    <linearGradient id="sheen" x1="72" y1="40" x2="340" y2="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
     </linearGradient>
+    <linearGradient id="slabBack" x1="144" y1="96" x2="368" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0E7FF" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.14" />
+    </linearGradient>
+    <linearGradient id="slabMid" x1="116" y1="152" x2="396" y2="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#A5B4FC" stop-opacity="0.16" />
+    </linearGradient>
+    <linearGradient id="slabFront" x1="88" y1="216" x2="424" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62" />
+      <stop offset="65%" stop-color="#C7D2FE" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.28" />
+    </linearGradient>
+    <linearGradient id="arcGrad" x1="150" y1="348" x2="364" y2="268" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="52%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+    <radialGradient id="coreGrad" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="60%" stop-color="#67E8F9" />
+      <stop offset="100%" stop-color="#4F46E5" />
+    </radialGradient>
   </defs>
-  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#deckBg)" stroke="url(#deckRim)" stroke-width="8" />
-  <rect x="104" y="120" width="304" height="84" rx="28" fill="url(#deckPane)" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="4" />
-  <rect x="104" y="232" width="204" height="68" rx="24" fill="#FFFFFF" fill-opacity="0.22" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="4" />
-  <circle cx="366" cy="266" r="34" fill="#67E8F9" fill-opacity="0.85" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="4" />
-  <rect x="104" y="328" width="304" height="56" rx="20" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="4" />
-  <rect x="116" y="340" width="196" height="32" rx="12" fill="#38BDF8" fill-opacity="0.75" />
+
+  <!-- Squircle obsidian-indigo glass shell -->
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#bg)" />
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#glowCyan)" />
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#glowViolet)" />
+  <path d="M140 24H372C436 24 488 76 488 140V196C372 138 208 164 24 252V140C24 76 76 24 140 24Z" fill="url(#sheen)" />
+  <rect x="24" y="24" width="464" height="464" rx="116" stroke="url(#rim)" stroke-width="10" />
+
+  <!-- Back Deck Card (Queue layer) -->
+  <rect x="144" y="98" width="224" height="104" rx="34" fill="url(#slabBack)" stroke="#E0E7FF" stroke-opacity="0.48" stroke-width="6" />
+
+  <!-- Middle Deck Card (Orchestration layer) -->
+  <rect x="114" y="156" width="284" height="120" rx="40" fill="url(#slabMid)" stroke="#FFFFFF" stroke-opacity="0.62" stroke-width="7" />
+
+  <!-- Front Primary Crystal Card -->
+  <rect x="86" y="216" width="340" height="194" rx="52" fill="url(#slabFront)" stroke="#FFFFFF" stroke-opacity="0.86" stroke-width="9" />
+  <line x1="138" y1="226" x2="374" y2="226" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="4" stroke-linecap="round" />
+
+  <!-- Neural Routing Constellation -->
+  <path
+    d="M150 348C188 274 220 272 256 308C292 344 326 316 364 268"
+    stroke="url(#arcGrad)"
+    stroke-width="16"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M256 308C284 344 318 360 362 356"
+    stroke="#A5F3FC"
+    stroke-opacity="0.75"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+
+  <!-- Nodes -->
+  <circle cx="150" cy="348" r="20" fill="#67E8F9" stroke="#FFFFFF" stroke-width="7" />
+  <path d="M256 274L290 308L256 342L222 308Z" fill="url(#coreGrad)" stroke="#FFFFFF" stroke-width="8" />
+  <circle cx="362" cy="356" r="15" fill="#A5B4FC" stroke="#FFFFFF" stroke-opacity="0.9" stroke-width="6" />
+  <circle cx="364" cy="268" r="23" fill="#34D399" stroke="#FFFFFF" stroke-width="8" />
 </svg>

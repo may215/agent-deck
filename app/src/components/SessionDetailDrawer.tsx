@@ -11,6 +11,7 @@ import {
 import type {AgentSession, SessionStatus} from '../types/snapshot.ts';
 import type {TranslationDict} from '../i18n/translations.ts';
 import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/format.ts';
+import {validateSessionContext} from '../lib/quotasAndContext.ts';
 import {LiquidProgressBar, StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
 
 interface SessionDetailDrawerProps {
@@ -264,6 +265,89 @@ export function SessionDetailDrawer({
             tone={isContextHigh ? 'amber' : 'indigo'}
             ariaLabel={t.contextPercent}
           />
+
+          {/* Delta 2: Per-Session Context Composition Breakdown (history/files/tools/system) + Top Files */}
+          {session.context && (() => {
+            const validation = validateSessionContext(session.context);
+            const partMeta: Record<
+              'history' | 'files' | 'tools' | 'system',
+              {label: string; barClass: string}
+            > = {
+              history: {label: t.sessionContextHistory, barClass: 'bg-indigo-500'},
+              files: {label: t.sessionContextFiles, barClass: 'bg-cyan-500'},
+              tools: {label: t.sessionContextTools, barClass: 'bg-violet-500'},
+              system: {label: t.sessionContextSystem, barClass: 'bg-slate-500'},
+            };
+            const denom = Math.max(1, session.context.used);
+            return (
+              <div className="mt-2 rounded-xl p-3 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40 flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-800 dark:text-slate-100">
+                    {t.sessionContextPartsTitle}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {formatInteger(session.context.used)} / {formatInteger(session.context.limit)}
+                  </span>
+                </div>
+
+                {/* Stacked composition bar */}
+                <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-slate-900/10 dark:bg-white/10">
+                  {session.context.parts.map((part) => (
+                    <div
+                      key={part.kind}
+                      className={partMeta[part.kind].barClass}
+                      style={{width: `${(part.tokens / denom) * 100}%`}}
+                      title={`${partMeta[part.kind].label}: ${formatInteger(part.tokens)}`}
+                    />
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  {session.context.parts.map((part) => (
+                    <div key={part.kind} className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                        <span className={`h-2 w-2 rounded-full ${partMeta[part.kind].barClass}`} />
+                        <span>{partMeta[part.kind].label}</span>
+                      </span>
+                      <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white">
+                        {formatInteger(part.tokens)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {validation.compactionWarning && (
+                  <div className="text-[11px] font-medium text-amber-900 dark:text-amber-200 bg-amber-500/15 border border-amber-500/35 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                    <span>{t.sessionCompactionPred}</span>
+                    <span className="font-mono font-bold tabular-nums">
+                      {session.context.compactionPredictedInMinutes !== null
+                        ? `~${session.context.compactionPredictedInMinutes} ${t.minutesUnit}`
+                        : `${validation.usedPct}%`}
+                    </span>
+                  </div>
+                )}
+
+                {session.context.topFiles.length > 0 && (
+                  <div className="pt-2 border-t border-[var(--surface-divider)] flex flex-col gap-1">
+                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                      {t.sessionContextTopFiles}
+                    </span>
+                    {session.context.topFiles.map((f) => (
+                      <div
+                        key={f.path}
+                        className="flex items-center justify-between gap-2 text-[11px] font-mono"
+                      >
+                        <span className="text-slate-700 dark:text-slate-200 truncate">{f.path}</span>
+                        <span className="tabular-nums text-indigo-800 dark:text-indigo-200 shrink-0">
+                          {formatInteger(f.tokens)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Full Token Breakdown + Cost */}

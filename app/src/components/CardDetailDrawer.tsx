@@ -1,13 +1,17 @@
 import {useEffect, useRef} from 'react';
-import {AlertTriangle, CheckCircle2, Copy, Lock, X} from 'lucide-react';
+import {AlertTriangle, CheckCircle2, Copy, Lock, PauseCircle, Send, X, XCircle} from 'lucide-react';
 import type {DeckCard} from '../types/snapshot.ts';
 import type {TranslationDict} from '../i18n/translations.ts';
 import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/format.ts';
+import {sanitizeCardChanges} from '../lib/quotasAndContext.ts';
 import {LiquidProgressBar, StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
+import type {PendingControlModalRequest} from './ControlConfirmModal.tsx';
 
 interface CardDetailDrawerProps {
   card: DeckCard | null;
   stale: boolean;
+  v2Armed?: boolean;
+  onRequestControlAction?: (req: PendingControlModalRequest) => void;
   onClose: () => void;
   onCopy: (text: string) => void;
   t: TranslationDict;
@@ -16,7 +20,15 @@ interface CardDetailDrawerProps {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function CardDetailDrawer({card, stale, onClose, onCopy, t}: CardDetailDrawerProps) {
+export function CardDetailDrawer({
+  card,
+  stale,
+  v2Armed = false,
+  onRequestControlAction,
+  onClose,
+  onCopy,
+  t,
+}: CardDetailDrawerProps) {
   const drawerRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -429,6 +441,95 @@ export function CardDetailDrawer({card, stale, onClose, onCopy, t}: CardDetailDr
               </p>
             </div>
           </div>
+
+          {/* Delta 3: Per-Card Changes, Commits, CI Checks & PR (Read-Only Git) */}
+          {card.changes && (() => {
+            const safeChanges = sanitizeCardChanges(card.changes);
+            return (
+              <div className="rounded-xl p-3.5 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40 flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs leading-4 font-bold text-slate-900 dark:text-white">
+                    {t.cardChangesTitle}
+                  </span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-900 dark:text-emerald-200 border border-emerald-500/30">
+                    {t.cardChangesReadOnlyBadge}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
+                  <span className="text-slate-700 dark:text-slate-200">
+                    {t.cardChangesBranch}: <strong>{safeChanges.branch}</strong>
+                  </span>
+                  {safeChanges.prNumber && (
+                    <span className="text-indigo-800 dark:text-indigo-200 font-bold">
+                      PR {safeChanges.prNumber}
+                    </span>
+                  )}
+                  <span className="text-emerald-700 dark:text-emerald-300 tabular-nums">
+                    +{safeChanges.additions}
+                  </span>
+                  <span className="text-red-700 dark:text-red-300 tabular-nums">
+                    -{safeChanges.deletions}
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    {t.cardChangesFiles} ({safeChanges.files.length})
+                  </span>
+                  <ul className="flex flex-col gap-0.5 text-[11px] font-mono text-slate-700 dark:text-slate-200">
+                    {safeChanges.files.map((filePath, idx) => (
+                      <li key={`${filePath}-${idx}`} className="truncate">
+                        {filePath}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {safeChanges.commits.length > 0 && (
+                  <div className="flex flex-col gap-1 pt-2 border-t border-[var(--surface-divider)]">
+                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                      {t.cardChangesCommits} ({safeChanges.commits.length})
+                    </span>
+                    {safeChanges.commits.map((c) => (
+                      <div key={c.hash} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate text-slate-800 dark:text-slate-100">
+                          <code className="text-indigo-700 dark:text-indigo-300 me-1.5">{c.hash}</code>
+                          {c.message}
+                        </span>
+                        <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                          {c.time}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {safeChanges.checks.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--surface-divider)]">
+                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 me-1">
+                      {t.cardChangesChecks}:
+                    </span>
+                    {safeChanges.checks.map((chk) => (
+                      <StatusCapsule
+                        key={chk.name}
+                        tone={
+                          chk.status === 'pass'
+                            ? 'verified'
+                            : chk.status === 'fail'
+                              ? 'error'
+                              : chk.status === 'warn'
+                                ? 'unverified'
+                                : 'running'
+                        }
+                        label={`${chk.name} (${chk.status})`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Footer Actions: Copy Card ID, Copy Report + Disabled v2 Control */}
@@ -452,20 +553,93 @@ export function CardDetailDrawer({card, stale, onClose, onCopy, t}: CardDetailDr
             </button>
           </div>
 
-          <div className="flex flex-col items-end gap-1">
-            <button
-              type="button"
-              disabled
-              title={t.v2ActionNote}
-              className="min-h-[44px] px-4 inline-flex items-center gap-2 rounded-lg text-sm leading-5 font-medium bg-indigo-600/35 text-white/80 cursor-not-allowed opacity-70"
-            >
-              <Lock className="h-4 w-4" />
-              <span>{t.v2ActionLabel}</span>
-            </button>
-            <span className="text-xs leading-4 text-slate-500 dark:text-slate-400">
-              {t.v2ActionNote}
-            </span>
-          </div>
+          {v2Armed && onRequestControlAction ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {(card.permissionPending || card.status === 'parked') && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestControlAction({
+                        action: 'approve-permission',
+                        targetType: 'card',
+                        targetId: card.id,
+                        targetLabel: card.title,
+                      })
+                    }
+                    className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs leading-4 font-medium bg-emerald-600 text-white hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-indigo-600 transition"
+                  >
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    <span>{t.controlActionApprovePerm}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestControlAction({
+                        action: 'deny-permission',
+                        targetType: 'card',
+                        targetId: card.id,
+                        targetLabel: card.title,
+                      })
+                    }
+                    className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs leading-4 font-medium bg-red-600 text-white hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-indigo-600 transition"
+                  >
+                    <XCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>{t.controlActionDenyPerm}</span>
+                  </button>
+                </>
+              )}
+              {(card.status === 'running' || card.status === 'waiting') && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestControlAction({
+                        action: 'steer-card',
+                        targetType: 'card',
+                        targetId: card.id,
+                        targetLabel: card.title,
+                      })
+                    }
+                    className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs leading-4 font-medium bg-indigo-600 text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-indigo-600 transition"
+                  >
+                    <Send className="h-4 w-4" aria-hidden="true" />
+                    <span>{t.controlActionSteerCard}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestControlAction({
+                        action: 'stop-card',
+                        targetType: 'card',
+                        targetId: card.id,
+                        targetLabel: card.title,
+                      })
+                    }
+                    className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs leading-4 font-medium bg-amber-600 text-white hover:bg-amber-700 focus-visible:outline-2 focus-visible:outline-indigo-600 transition"
+                  >
+                    <PauseCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>{t.controlActionStopCard}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-end gap-1">
+              <button
+                type="button"
+                disabled
+                title={t.v2ActionNote}
+                className="min-h-[44px] px-4 inline-flex items-center gap-2 rounded-lg text-sm leading-5 font-medium bg-indigo-600/35 text-white/80 cursor-not-allowed opacity-70"
+              >
+                <Lock className="h-4 w-4" />
+                <span>{t.v2ActionLabel}</span>
+              </button>
+              <span className="text-xs leading-4 text-slate-500 dark:text-slate-400">
+                {t.v2ActionNote}
+              </span>
+            </div>
+          )}
         </div>
       </aside>
     </div>

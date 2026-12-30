@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Download,
   GitBranch,
   GitCommit,
   GitPullRequest,
   History,
+  Moon,
   Pause,
   Play,
   ShieldCheck,
@@ -18,6 +20,9 @@ import {
 import type {Locale, TranslationDict} from '../i18n/translations.ts';
 import type {AgentDeckSnapshot, ConfigHealthCheck, HistoricalSessionRecord} from '../types/snapshot.ts';
 import {
+  applyHistoryRetention,
+  buildOvernightReport,
+  computeSessionCompareDeltas,
   getReplayStepState,
   summarizeConfigHealth,
   toggleCompareSessionSelection,
@@ -29,6 +34,9 @@ interface HistoryOpsScreenProps {
   snapshot: AgentDeckSnapshot;
   locale: Locale;
   reducedMotion: boolean;
+  retentionDays?: number;
+  onChangeRetentionDays?: (days: number) => void;
+  onNotify?: (type: 'success' | 'error', message: string) => void;
   t: TranslationDict;
 }
 
@@ -36,13 +44,59 @@ export function HistoryOpsScreen({
   snapshot,
   locale,
   reducedMotion,
+  retentionDays = 30,
+  onChangeRetentionDays,
+  onNotify,
   t,
 }: HistoryOpsScreenProps) {
   const isRtl = locale === 'he';
   const numLocale = isRtl ? 'he-IL' : 'en-US';
   const sessions = snapshot.historicalSessions ?? [];
-  const configChecks = snapshot.configHealth ?? [];
+  const configChecks = snapshot.health.checks ?? snapshot.configHealth ?? [];
   const changes = snapshot.gitChanges ?? null;
+  const rawStoredSnapshots = snapshot.snapshotHistory ?? [];
+  const retainedSnapshots = useMemo(
+    () => applyHistoryRetention(rawStoredSnapshots, retentionDays, snapshot.health.capturedAt).kept,
+    [rawStoredSnapshots, retentionDays, snapshot.health.capturedAt]
+  );
+  const [snapshotScrubIndex, setSnapshotScrubIndex] = useState<number>(() =>
+    Math.max(0, rawStoredSnapshots.length - 1)
+  );
+  const activeStoredSnapshot =
+    retainedSnapshots[Math.min(snapshotScrubIndex, Math.max(0, retainedSnapshots.length - 1))] ??
+    null;
+  const overnightReport = useMemo(
+    () => buildOvernightReport(retainedSnapshots, sessions),
+    [retainedSnapshots, sessions]
+  );
+
+  const handleExportHistoryJson = () => {
+    try {
+      const payload = JSON.stringify(
+        {
+          exportedAt: snapshot.health.capturedAt,
+          retentionDays,
+          overnightReport,
+          snapshots: retainedSnapshots,
+          sessions,
+        },
+        null,
+        2
+      );
+      const blob = new Blob([payload], {type: 'application/json;charset=utf-8'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `agent-deck-history-${snapshot.health.capturedAt.slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      onNotify?.('success', t.exportSuccessToast);
+    } catch {
+      onNotify?.('error', t.exportErrorToast);
+    }
+  };
 
   const [selectedSessionId, setSelectedSessionId] = useState<string>(
     () => sessions[0]?.id ?? ''
@@ -133,15 +187,144 @@ export function HistoryOpsScreen({
   return (
     <div className="flex flex-col gap-6">
       {/* Header */}
-      <GlassCard className="p-5 sm:p-6 flex flex-col gap-1">
-        <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white flex items-center gap-2">
-          <History className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-          <span>{t.historyTitle}</span>
-        </h2>
-        <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
-          {t.historySubtitle}
-        </p>
+      <GlassCard className="p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <History className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+            <span>{t.historyTitle}</span>
+          </h2>
+          <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
+            {t.historySubtitle}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onChangeRetentionDays && (
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+              <span>{t.historyRetentionDaysLabel}:</span>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={retentionDays}
+                onChange={(e) =>
+                  onChangeRetentionDays(Math.max(1, Math.min(365, Number(e.target.value) || 30)))
+                }
+                className="w-16 min-h-[38px] rounded-lg px-2 font-mono text-xs tabular-nums bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white"
+              />
+            </label>
+          )}
+          <button
+            type="button"
+            onClick={handleExportHistoryJson}
+            className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-xl text-xs font-medium bg-indigo-500/15 text-indigo-950 dark:text-indigo-100 hover:bg-indigo-500/25 focus-visible:outline-2 focus-visible:outline-indigo-600 transition"
+          >
+            <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t.historyExportJsonBtn}</span>
+          </button>
+        </div>
       </GlassCard>
+
+      {/* Delta 4: Overnight Report + Stored Snapshot Timeline Scrubber */}
+      {retainedSnapshots.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <GlassCard className="lg:col-span-6 p-5 flex flex-col gap-3">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Moon className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+              <span>{t.overnightReportTitle}</span>
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded-xl p-2.5 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  {t.overnightSnapshotsCount}
+                </span>
+                <strong className="font-mono text-sm tabular-nums text-slate-900 dark:text-white">
+                  {overnightReport.snapshotsAnalyzed}
+                </strong>
+              </div>
+              <div className="rounded-xl p-2.5 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  {t.statusDone}
+                </span>
+                <strong className="font-mono text-sm tabular-nums text-emerald-700 dark:text-emerald-300">
+                  {overnightReport.cardsCompleted}
+                </strong>
+              </div>
+              <div className="rounded-xl p-2.5 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  {t.totalTokens}
+                </span>
+                <strong className="font-mono text-sm tabular-nums text-slate-900 dark:text-white">
+                  {formatInteger(overnightReport.totalTokens, numLocale)}
+                </strong>
+              </div>
+              <div className="rounded-xl p-2.5 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  {t.totalCost}
+                </span>
+                <strong className="font-mono text-sm tabular-nums text-indigo-700 dark:text-indigo-300">
+                  {formatUsd(overnightReport.totalCostUsd)}
+                </strong>
+              </div>
+            </div>
+            {overnightReport.topSessionTitle && (
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                <strong>{t.overnightTopSession}:</strong> {overnightReport.topSessionTitle}
+              </p>
+            )}
+          </GlassCard>
+
+          <GlassCard className="lg:col-span-6 p-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {t.snapshotScrubberTitle}
+              </h3>
+              {activeStoredSnapshot && (
+                <span className="font-mono text-xs text-indigo-800 dark:text-indigo-200">
+                  {activeStoredSnapshot.capturedAt.slice(11, 16)} UTC
+                </span>
+              )}
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0, retainedSnapshots.length - 1)}
+              value={Math.min(snapshotScrubIndex, Math.max(0, retainedSnapshots.length - 1))}
+              onChange={(e) => setSnapshotScrubIndex(Number(e.target.value))}
+              aria-label={t.snapshotScrubberTitle}
+              className="w-full accent-indigo-600"
+            />
+            {activeStoredSnapshot && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Done</span>
+                  <strong className="text-slate-900 dark:text-white">
+                    {activeStoredSnapshot.doneToday}/{activeStoredSnapshot.totalToday}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Tokens</span>
+                  <strong className="text-slate-900 dark:text-white">
+                    {formatInteger(activeStoredSnapshot.tokensToday, numLocale)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Cost</span>
+                  <strong className="text-indigo-700 dark:text-indigo-300">
+                    {formatUsd(activeStoredSnapshot.costUsdToday)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Mismatches</span>
+                  <strong className="text-amber-700 dark:text-amber-300">
+                    {activeStoredSnapshot.mismatchCount}
+                  </strong>
+                </div>
+              </div>
+            )}
+          </GlassCard>
+        </div>
+      )}
 
       {/* Interactive Replay Timeline + Session Selector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -440,11 +623,38 @@ export function HistoryOpsScreen({
                   <td className="py-2 font-medium text-slate-700 dark:text-slate-200">
                     {row.label}
                   </td>
-                  {compareSessions.map((ses) => (
-                    <td key={ses.id} className="py-2 font-mono text-slate-900 dark:text-white">
-                      {row.render(ses)}
-                    </td>
-                  ))}
+                  {compareSessions.map((ses, idx) => {
+                    const baseline = compareSessions[0];
+                    const deltas =
+                      idx > 0 && baseline ? computeSessionCompareDeltas(baseline, ses) : null;
+                    let deltaHint: string | null = null;
+                    if (deltas) {
+                      if (row.label === t.totalTokens) {
+                        deltaHint = `${deltas.tokensDelta >= 0 ? '+' : ''}${formatInteger(deltas.tokensDelta, numLocale)}`;
+                      } else if (row.label === t.totalCost) {
+                        deltaHint = `${deltas.costUsdDelta >= 0 ? '+' : ''}$${deltas.costUsdDelta.toFixed(2)}`;
+                      } else if (row.label === t.historyDurationCol) {
+                        deltaHint = `${deltas.durationMinutesDelta >= 0 ? '+' : ''}${deltas.durationMinutesDelta}m`;
+                      } else if (row.label === t.metricContextPeak) {
+                        deltaHint = `${deltas.contextPeakPctDelta >= 0 ? '+' : ''}${deltas.contextPeakPctDelta}%`;
+                      }
+                    }
+                    return (
+                      <td key={ses.id} className="py-2 font-mono text-slate-900 dark:text-white">
+                        <span>{row.render(ses)}</span>
+                        {idx === 0 && row.label === t.totalTokens && (
+                          <span className="ms-1.5 text-[10px] text-indigo-700 dark:text-indigo-300">
+                            ({t.historyCompareDeltaBaseline})
+                          </span>
+                        )}
+                        {deltaHint && (
+                          <span className="ms-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            ({deltaHint})
+                          </span>
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>
@@ -623,6 +833,11 @@ export function HistoryOpsScreen({
                   <p className="text-xs leading-5 text-slate-700 dark:text-slate-200">
                     {isRtl ? check.detailHe : check.detailEn}
                   </p>
+                  {check.lastCheckedAt && (
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      {t.configLastCheckedLabel}: {check.lastCheckedAt.slice(11, 19)} UTC
+                    </span>
+                  )}
                   {check.status !== 'pass' && (
                     <p className="text-[11px] leading-4 text-amber-900 dark:text-amber-200">
                       <strong>{t.configRemediationLabel}:</strong>{' '}

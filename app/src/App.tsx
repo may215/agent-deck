@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {Suspense, lazy, useCallback, useEffect, useMemo, useState} from 'react';
 import {AlertTriangle, RefreshCw} from 'lucide-react';
 import {detectAdaptiveGlassQuality} from './config/theme.ts';
 import {
@@ -25,23 +25,59 @@ import {
   type InboxPreviewConditions,
 } from './lib/needsMeInbox.ts';
 import {getPostResetToastMessage} from './lib/topBarControls.ts';
-import type {AgentDeckSnapshot, AgentSession, DeckCard} from './types/snapshot.ts';
+import {
+  UNDO_WINDOW_MS,
+  applyConfirmedControlAction,
+  undoControlAction,
+} from './lib/controlPlane.ts';
+import type {
+  AgentDeckSnapshot,
+  AgentSession,
+  ControlAuditEntry,
+  DeckCard,
+} from './types/snapshot.ts';
 import {AppShell, type ScreenId} from './components/AppShell.tsx';
 import {CardDetailDrawer} from './components/CardDetailDrawer.tsx';
+import {CommandPalette} from './components/CommandPalette.tsx';
+import {
+  ControlConfirmModal,
+  type PendingControlModalRequest,
+} from './components/ControlConfirmModal.tsx';
+import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import {OfflineBanner} from './components/PWAInstallButton.tsx';
 import {ReportDetailDrawer} from './components/ReportDetailDrawer.tsx';
 import {SessionDetailDrawer} from './components/SessionDetailDrawer.tsx';
 import {ToastViewport, type ToastMessage} from './components/ToastViewport.tsx';
 import {classifyCardReport} from './lib/reportsAudit.ts';
 import {OverviewScreen} from './screens/OverviewScreen.tsx';
-import {NeedsMeInboxScreen} from './screens/NeedsMeInboxScreen.tsx';
-import {QueueBoardScreen} from './screens/QueueBoardScreen.tsx';
-import {SessionsScreen} from './screens/SessionsScreen.tsx';
-import {HistoryOpsScreen} from './screens/HistoryOpsScreen.tsx';
-import {TokensCostScreen} from './screens/TokensCostScreen.tsx';
-import {MetricsGraphsScreen} from './screens/MetricsGraphsScreen.tsx';
-import {ReportsScreen} from './screens/ReportsScreen.tsx';
-import {SettingsScreen} from './screens/SettingsScreen.tsx';
+
+const NeedsMeInboxScreen = lazy(() =>
+  import('./screens/NeedsMeInboxScreen.tsx').then((m) => ({default: m.NeedsMeInboxScreen}))
+);
+const QueueBoardScreen = lazy(() =>
+  import('./screens/QueueBoardScreen.tsx').then((m) => ({default: m.QueueBoardScreen}))
+);
+const SessionsScreen = lazy(() =>
+  import('./screens/SessionsScreen.tsx').then((m) => ({default: m.SessionsScreen}))
+);
+const HistoryOpsScreen = lazy(() =>
+  import('./screens/HistoryOpsScreen.tsx').then((m) => ({default: m.HistoryOpsScreen}))
+);
+const TokensCostScreen = lazy(() =>
+  import('./screens/TokensCostScreen.tsx').then((m) => ({default: m.TokensCostScreen}))
+);
+const MetricsGraphsScreen = lazy(() =>
+  import('./screens/MetricsGraphsScreen.tsx').then((m) => ({default: m.MetricsGraphsScreen}))
+);
+const ReportsScreen = lazy(() =>
+  import('./screens/ReportsScreen.tsx').then((m) => ({default: m.ReportsScreen}))
+);
+const ControlMcpScreen = lazy(() =>
+  import('./screens/ControlMcpScreen.tsx').then((m) => ({default: m.ControlMcpScreen}))
+);
+const SettingsScreen = lazy(() =>
+  import('./screens/SettingsScreen.tsx').then((m) => ({default: m.SettingsScreen}))
+);
 
 export default function App() {
   const [settings, setSettings] = useState<DeckSettings>(() => loadPersistedSettings());
@@ -71,6 +107,19 @@ export default function App() {
     previewStopFile: false,
     previewQueueEmpty: false,
   });
+  const [v2Armed, setV2Armed] = useState(false);
+  const [controlSnapshotOverride, setControlSnapshotOverride] = useState<AgentDeckSnapshot | null>(
+    null
+  );
+  const [controlAuditLog, setControlAuditLog] = useState<ControlAuditEntry[]>([]);
+  const [pendingControlModal, setPendingControlModal] =
+    useState<PendingControlModalRequest | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [lastUndoableControl, setLastUndoableControl] = useState<{
+    previousSnapshot: AgentDeckSnapshot;
+    auditEntry: ControlAuditEntry;
+    expiresAtMs: number;
+  } | null>(null);
 
   const locale = settings.locale;
   const theme = settings.theme;
@@ -124,6 +173,26 @@ export default function App() {
     };
   }, []);
 
+  // Global Cmd/Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Auto-clear expired undo window cleanly
+  useEffect(() => {
+    if (!lastUndoableControl) return;
+    const remaining = Math.max(0, lastUndoableControl.expiresAtMs - Date.now());
+    const timer = window.setTimeout(() => setLastUndoableControl(null), remaining + 50);
+    return () => window.clearTimeout(timer);
+  }, [lastUndoableControl]);
+
   const addToast = useCallback((type: 'success' | 'error', message: string, copyText?: string) => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev, {id, type, message, copyText}]);
@@ -145,6 +214,7 @@ export default function App() {
       setSnapshotError(null);
       try {
         const data = await getSnapshot({simulateStale: staleOverride});
+        setControlSnapshotOverride(null);
         setSnapshot(data);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -160,6 +230,7 @@ export default function App() {
 
   useEffect(() => {
     if (simulateLive) {
+      setControlSnapshotOverride(null);
       setSnapshot(buildSimulatedSnapshot(liveStep, {simulateStale}));
     } else {
       void loadSnapshot(simulateStale);
@@ -176,6 +247,7 @@ export default function App() {
   }, [simulateLive, isTabVisible, simulateStale]);
 
   const handleToggleSimulateLive = useCallback(() => {
+    setControlSnapshotOverride(null);
     setSimulateLive((prev) => {
       const next = !prev;
       setLiveStep(next ? 1 : 0);
@@ -183,30 +255,34 @@ export default function App() {
     });
   }, []);
 
+  const effectiveSnapshot = controlSnapshotOverride ?? snapshot;
+
   const reducedQuality = resolvedGlassQuality === 'reduced';
-  const isStale = Boolean(snapshot?.health.stale);
+  const isStale = Boolean(effectiveSnapshot?.health.stale);
   const animationsPaused = !isTabVisible || isStale;
   const activityLevel: 'idle' | 'busy' | 'high' | 'stale' =
     isStale || !isTabVisible
       ? 'stale'
       : simulateLive
         ? 'high'
-        : snapshot?.cards.some((c) => c.status === 'running') ||
-            snapshot?.sessions.some((s) => s.status === 'busy')
+        : effectiveSnapshot?.cards.some((c) => c.status === 'running') ||
+            effectiveSnapshot?.sessions.some((s) => s.status === 'busy')
           ? 'busy'
           : 'idle';
 
   const activeSelectedCard = selectedCard
-    ? snapshot?.cards.find((c) => c.id === selectedCard.id) ?? selectedCard
+    ? effectiveSnapshot?.cards.find((c) => c.id === selectedCard.id) ?? selectedCard
     : null;
   const activeSelectedSession = selectedSession
-    ? snapshot?.sessions.find((s) => s.id === selectedSession.id) ?? selectedSession
+    ? effectiveSnapshot?.sessions.find((s) => s.id === selectedSession.id) ?? selectedSession
     : null;
   const activeSelectedReport =
-    selectedReportCardId && snapshot
+    selectedReportCardId && effectiveSnapshot
       ? (() => {
-          const matchedCard = snapshot.cards.find((c) => c.id === selectedReportCardId);
-          return matchedCard ? classifyCardReport(matchedCard, snapshot.health.capturedAt) : null;
+          const matchedCard = effectiveSnapshot.cards.find((c) => c.id === selectedReportCardId);
+          return matchedCard
+            ? classifyCardReport(matchedCard, effectiveSnapshot.health.capturedAt)
+            : null;
         })()
       : null;
 
@@ -225,17 +301,71 @@ export default function App() {
   );
 
   const inboxItems = useMemo(() => {
-    if (!snapshot) return [];
+    if (!effectiveSnapshot) return [];
     return collectInboxItems(
-      snapshot,
+      effectiveSnapshot,
       settings.alerts,
       inboxLocalState,
       Date.now(),
       inboxPreviewConditions
     );
-  }, [snapshot, settings.alerts, inboxLocalState, inboxPreviewConditions]);
+  }, [effectiveSnapshot, settings.alerts, inboxLocalState, inboxPreviewConditions]);
 
   const inboxOpenCount = useMemo(() => countOpenInboxItems(inboxItems), [inboxItems]);
+
+  const handleConfirmControlAction = useCallback(
+    ({reason, steerPrompt}: {reason: string; steerPrompt?: string}) => {
+      if (!effectiveSnapshot || !pendingControlModal) return;
+      const result = applyConfirmedControlAction(effectiveSnapshot, {
+        armed: v2Armed,
+        confirmed: true,
+        action: pendingControlModal.action,
+        targetType: pendingControlModal.targetType,
+        targetId: pendingControlModal.targetId,
+        targetLabel: pendingControlModal.targetLabel,
+        actor: 'local-operator',
+        reason,
+        steerPrompt,
+      });
+      if (!result.ok) {
+        addToast('error', result.error);
+        return;
+      }
+      const snapshotBefore = structuredClone(effectiveSnapshot);
+      setControlSnapshotOverride(result.snapshot);
+      setControlAuditLog((prev) => [result.auditEntry, ...prev]);
+      if (result.auditEntry.reversible) {
+        setLastUndoableControl({
+          previousSnapshot: snapshotBefore,
+          auditEntry: result.auditEntry,
+          expiresAtMs: Date.now() + UNDO_WINDOW_MS,
+        });
+      } else {
+        setLastUndoableControl(null);
+      }
+      setPendingControlModal(null);
+      addToast('success', t.controlConfirmedToast);
+    },
+    [effectiveSnapshot, pendingControlModal, v2Armed, addToast, t.controlConfirmedToast]
+  );
+
+  const handleUndoControlAction = useCallback(() => {
+    if (!lastUndoableControl) return;
+    const res = undoControlAction(
+      lastUndoableControl.previousSnapshot,
+      lastUndoableControl.auditEntry,
+      {actor: 'local-operator'}
+    );
+    if (!res.ok) {
+      addToast('error', res.error);
+      setLastUndoableControl(null);
+      return;
+    }
+    setControlSnapshotOverride(res.snapshot);
+    setControlAuditLog((prev) => [res.auditEntry, ...prev]);
+    setLastUndoableControl(null);
+    addToast('success', t.controlUndoneToast);
+  }, [lastUndoableControl, addToast, t.controlUndoneToast]);
 
   return (
     <>
@@ -250,7 +380,7 @@ export default function App() {
         onToggleTheme={() =>
           setSettings((prev) => ({...prev, theme: prev.theme === 'light' ? 'dark' : 'light'}))
         }
-        snapshot={snapshot}
+        snapshot={effectiveSnapshot}
         isRefreshing={isRefreshing}
         onRefresh={() => {
           if (simulateLive) {
@@ -266,12 +396,24 @@ export default function App() {
         animationsPaused={animationsPaused}
         activityLevel={activityLevel}
         inboxOpenCount={inboxOpenCount}
+        v2Armed={v2Armed}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         t={t}
       >
-        {snapshot ? (
-          activeScreen === 'overview' ? (
+        {effectiveSnapshot ? (
+          <ErrorBoundary
+            locale={locale}
+            resetKey={activeScreen}
+            onResetToOverview={() => setActiveScreen('overview')}
+          >
+            <Suspense
+              fallback={
+                <div className="liquid-glass-card rounded-xl p-8 animate-pulse h-48" aria-busy="true" />
+              }
+            >
+              {activeScreen === 'overview' ? (
             <OverviewScreen
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
               locale={locale}
               animationsPaused={animationsPaused}
               reducedMotion={prefersReducedMotion}
@@ -283,7 +425,7 @@ export default function App() {
             />
           ) : activeScreen === 'inbox' ? (
             <NeedsMeInboxScreen
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
               locale={locale}
               items={inboxItems}
               previewConditions={inboxPreviewConditions}
@@ -305,7 +447,8 @@ export default function App() {
             />
           ) : activeScreen === 'queue' ? (
             <QueueBoardScreen
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
+              locale={locale}
               animationsPaused={animationsPaused}
               reducedMotion={prefersReducedMotion}
               reducedQuality={reducedQuality}
@@ -314,7 +457,8 @@ export default function App() {
             />
           ) : activeScreen === 'sessions' ? (
             <SessionsScreen
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
+              locale={locale}
               animationsPaused={animationsPaused}
               reducedMotion={prefersReducedMotion}
               reducedQuality={reducedQuality}
@@ -323,14 +467,22 @@ export default function App() {
             />
           ) : activeScreen === 'history' ? (
             <HistoryOpsScreen
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
               locale={locale}
               reducedMotion={prefersReducedMotion}
+              retentionDays={settings.collector.historyRetentionDays}
+              onChangeRetentionDays={(days) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  collector: {...prev.collector, historyRetentionDays: days},
+                }))
+              }
+              onNotify={addToast}
               t={t}
             />
           ) : activeScreen === 'tokens' ? (
             <TokensCostScreen
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
               locale={locale}
               animationsPaused={animationsPaused}
               reducedMotion={prefersReducedMotion}
@@ -342,9 +494,12 @@ export default function App() {
             />
           ) : activeScreen === 'metrics' ? (
             <MetricsGraphsScreen
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
               locale={locale}
               silentCardMinutesThreshold={settings.alerts.silentCardMinutes}
+              manualQuotaLimits={settings.collector.manualQuotaLimits}
+              v2Armed={v2Armed}
+              onOpenControlPlane={() => setActiveScreen('control')}
               reducedMotion={prefersReducedMotion}
               onSelectCard={setSelectedCard}
               onSelectSession={setSelectedSession}
@@ -353,11 +508,24 @@ export default function App() {
             />
           ) : activeScreen === 'reports' ? (
             <ReportsScreen
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
               locale={locale}
               animationsPaused={animationsPaused}
               reducedMotion={prefersReducedMotion}
               onSelectReport={(rec) => setSelectedReportCardId(rec.card.id)}
+              t={t}
+            />
+          ) : activeScreen === 'control' ? (
+            <ControlMcpScreen
+              snapshot={effectiveSnapshot}
+              locale={locale}
+              v2Armed={v2Armed}
+              onToggleV2Armed={() => setV2Armed((prev) => !prev)}
+              auditLog={controlAuditLog}
+              canUndoLastAction={Boolean(lastUndoableControl)}
+              lastUndoableLabel={lastUndoableControl?.auditEntry.targetLabel ?? null}
+              onUndoLastAction={handleUndoControlAction}
+              onRequestControlAction={setPendingControlModal}
               t={t}
             />
           ) : (
@@ -382,12 +550,14 @@ export default function App() {
                 setSettings(createDefaultSettings());
                 addToast('success', getPostResetToastMessage());
               }}
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
               onCopy={(text) => void handleCopy(text)}
               onNotify={addToast}
               t={t}
             />
-          )
+              )}
+            </Suspense>
+          </ErrorBoundary>
         ) : snapshotError ? (
           <div
             role="alert"
@@ -417,6 +587,8 @@ export default function App() {
       <CardDetailDrawer
         card={activeSelectedCard}
         stale={isStale}
+        v2Armed={v2Armed}
+        onRequestControlAction={setPendingControlModal}
         onClose={() => setSelectedCard(null)}
         onCopy={(text) => void handleCopy(text)}
         t={t}
@@ -424,7 +596,7 @@ export default function App() {
 
       <SessionDetailDrawer
         session={activeSelectedSession}
-        allSessions={snapshot?.sessions ?? []}
+        allSessions={effectiveSnapshot?.sessions ?? []}
         stale={isStale}
         onClose={() => setSelectedSession(null)}
         onSelectSession={setSelectedSession}
@@ -432,10 +604,10 @@ export default function App() {
         t={t}
       />
 
-      {snapshot && (
+      {effectiveSnapshot && (
         <ReportDetailDrawer
           record={activeSelectedReport}
-          snapshot={snapshot}
+          snapshot={effectiveSnapshot}
           locale={locale}
           onClose={() => setSelectedReportCardId(null)}
           onCopy={(text) => void handleCopy(text)}
@@ -444,7 +616,8 @@ export default function App() {
             setSelectedCard(card);
           }}
           onOpenSession={(sessionId) => {
-            const matchedSession = snapshot.sessions.find((s) => s.id === sessionId) ?? null;
+            const matchedSession =
+              effectiveSnapshot.sessions.find((s) => s.id === sessionId) ?? null;
             if (matchedSession) {
               setSelectedReportCardId(null);
               setSelectedSession(matchedSession);
@@ -453,6 +626,32 @@ export default function App() {
           t={t}
         />
       )}
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        snapshot={effectiveSnapshot}
+        theme={theme}
+        simulateLive={simulateLive}
+        onSelectScreen={setActiveScreen}
+        onSelectCard={setSelectedCard}
+        onSelectSession={setSelectedSession}
+        onToggleTheme={() =>
+          setSettings((prev) => ({...prev, theme: prev.theme === 'light' ? 'dark' : 'light'}))
+        }
+        onToggleLocale={() =>
+          setSettings((prev) => ({...prev, locale: prev.locale === 'he' ? 'en' : 'he'}))
+        }
+        onToggleSimulateLive={handleToggleSimulateLive}
+        t={t}
+      />
+
+      <ControlConfirmModal
+        request={pendingControlModal}
+        onCancel={() => setPendingControlModal(null)}
+        onConfirm={handleConfirmControlAction}
+        t={t}
+      />
 
       <ToastViewport
         toasts={toasts}

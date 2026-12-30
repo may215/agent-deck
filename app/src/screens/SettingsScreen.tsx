@@ -57,8 +57,11 @@ import {
   type ErrorLogEntry,
 } from '../lib/errorLog.ts';
 import {formatInteger, formatUsd} from '../lib/format.ts';
+import {isLocalOrTailscaleEndpoint, redactSensitiveText} from '../lib/multiAdapterHosts.ts';
+import {evaluateMessagingDispatch} from '../lib/messagingEngine.ts';
 import type {AgentDeckSnapshot} from '../types/snapshot.ts';
 import {GlassCard, StatusCapsule} from '../components/GlassPrimitives.tsx';
+import {BrandIcon} from '../components/BrandIcon.tsx';
 import {PWAInstallButton} from '../components/PWAInstallButton.tsx';
 
 interface SettingsScreenProps {
@@ -334,6 +337,8 @@ export function SettingsScreen({
 
   const ossPlaceholders = [
     {label: t.ossRepoLabel, ref: 'https://github.com/PLACEHOLDER/agent-deck-for-opencode'},
+    {label: 'docs/ROADMAP.md', ref: 'docs/ROADMAP.md'},
+    {label: 'docs/ADAPTERS.md', ref: 'docs/ADAPTERS.md'},
     {label: t.ossLicenseLabel, ref: 'LICENSE (MIT)'},
     {label: t.ossContributingLabel, ref: 'CONTRIBUTING.md'},
     {label: t.ossSecurityLabel, ref: 'SECURITY.md'},
@@ -1134,6 +1139,30 @@ export function SettingsScreen({
               {t.collectorTestBtn}
             </button>
           </div>
+          {(() => {
+            const localOrTs = isLocalOrTailscaleEndpoint(settings.collector.collectorUrl);
+            return (
+              <div
+                className={[
+                  'rounded-lg px-3 py-2 text-xs leading-4 border flex flex-wrap items-center justify-between gap-2',
+                  localOrTs
+                    ? 'border-emerald-600/25 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100'
+                    : 'border-amber-500/45 bg-amber-500/10 text-amber-950 dark:text-amber-100',
+                ].join(' ')}
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {localOrTs ? t.securityPostureLocalOnly : `${t.securityPostureLabel}: remote/public endpoint`}
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] opacity-85 truncate">
+                  {redactSensitiveText(settings.collector.collectorUrl || '—')}
+                </span>
+              </div>
+            );
+          })()}
+
           {collectorTestResult && (
             <div
               role="status"
@@ -1223,6 +1252,67 @@ export function SettingsScreen({
               className="min-h-[44px] rounded-lg px-3 font-mono text-xs tabular-nums bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white"
             />
           </label>
+        </div>
+
+        {/* Delta 1: Manual Quota Limit Overrides (fallback when provider API unavailable) */}
+        <div className="flex flex-col gap-2 pt-2 border-t border-[var(--surface-divider)]">
+          <span className="text-xs leading-4 font-medium text-slate-700 dark:text-slate-200">
+            {t.quotaManualLimitsTitle}
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-slate-600 dark:text-slate-300">
+                {t.quotaManualFiveHourLabel}
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={100000}
+                placeholder="Auto (collector)"
+                value={settings.collector.manualQuotaLimits.fiveHourTokens ?? ''}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  onUpdateSettings((prev) => ({
+                    ...prev,
+                    collector: {
+                      ...prev.collector,
+                      manualQuotaLimits: {
+                        ...prev.collector.manualQuotaLimits,
+                        fiveHourTokens: Number.isFinite(val) && val > 0 ? Math.round(val) : null,
+                      },
+                    },
+                  }));
+                }}
+                className="min-h-[44px] rounded-lg px-3 font-mono text-xs tabular-nums bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-slate-600 dark:text-slate-300">
+                {t.quotaManualWeeklyLabel}
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={500000}
+                placeholder="Auto (collector)"
+                value={settings.collector.manualQuotaLimits.weeklyTokens ?? ''}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  onUpdateSettings((prev) => ({
+                    ...prev,
+                    collector: {
+                      ...prev.collector,
+                      manualQuotaLimits: {
+                        ...prev.collector.manualQuotaLimits,
+                        weeklyTokens: Number.isFinite(val) && val > 0 ? Math.round(val) : null,
+                      },
+                    },
+                  }));
+                }}
+                className="min-h-[44px] rounded-lg px-3 font-mono text-xs tabular-nums bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white"
+              />
+            </label>
+          </div>
         </div>
 
         {/* Projects Allowlist Editor */}
@@ -1487,9 +1577,12 @@ export function SettingsScreen({
         {/* About & Open-Source Links Placeholders */}
         <div className="pt-3 border-t border-[var(--surface-divider)] flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm leading-5 font-bold text-slate-900 dark:text-white">
-              {t.aboutOpenSourceTitle}
-            </h3>
+            <div className="flex items-center gap-2.5">
+              <BrandIcon className="h-7 w-7 shrink-0" />
+              <h3 className="text-sm leading-5 font-bold text-slate-900 dark:text-white">
+                {t.aboutOpenSourceTitle}
+              </h3>
+            </div>
             <span className="text-[11px] leading-4 px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-800 dark:text-indigo-200">
               {t.linkPlaceholderTag}
             </span>
@@ -1780,6 +1873,77 @@ export function SettingsScreen({
               </div>
             );
           })}
+        </div>
+
+        {/* Delta 8: Live Event Routing Matrix Summary */}
+        <div className="pt-3 border-t border-[var(--surface-divider)] flex flex-col gap-2">
+          <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100">
+            {t.messagingMatrixTitle}
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px] border-collapse font-mono">
+              <thead>
+                <tr className="border-b border-[var(--surface-divider)] text-slate-500 dark:text-slate-400">
+                  <th className="py-1.5 text-start">Event</th>
+                  {MESSAGING_CHANNEL_IDS.map((cid) => (
+                    <th key={cid} className="py-1.5 text-center capitalize">
+                      {cid}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {(
+                  [
+                    'stuck',
+                    'parkedPermission',
+                    'errorStop',
+                    'mismatch',
+                    'quota',
+                    'done',
+                  ] as MessagingEventKey[]
+                ).map((evKey) => {
+                  const decisions = evaluateMessagingDispatch(
+                    {
+                      id: `preview-${evKey}`,
+                      eventKey: evKey,
+                      dedupeKey: evKey,
+                      title: evKey,
+                      body: 'routing-check',
+                      timestampMs: Date.now(),
+                    },
+                    settings,
+                    [],
+                    {localTimeHHMM: '14:00', isShabbatOrHoliday: false}
+                  );
+                  return (
+                    <tr key={evKey} className="border-b border-[var(--surface-divider)]/50">
+                      <td className="py-1.5 text-slate-800 dark:text-slate-100">{evKey}</td>
+                      {decisions.map((d) => (
+                        <td key={d.channelId} className="py-1.5 text-center">
+                          <span
+                            className={
+                              d.status === 'send-instant'
+                                ? 'text-emerald-700 dark:text-emerald-300 font-bold'
+                                : d.status === 'queue-digest'
+                                  ? 'text-indigo-700 dark:text-indigo-300 font-bold'
+                                  : 'text-slate-400'
+                            }
+                          >
+                            {d.status === 'send-instant'
+                              ? 'INSTANT'
+                              : d.status === 'queue-digest'
+                                ? 'DIGEST'
+                                : '—'}
+                          </span>
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       </GlassCard>
     </div>

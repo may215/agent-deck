@@ -1,40 +1,44 @@
 import type {AgentDeckSnapshot} from '../types/snapshot.ts';
 import {reconcileSnapshotTotals} from '../lib/tokensAnalytics.ts';
-import {applyCollectorSnapshot, isCollectorSnapshot} from '../lib/collectorAdapter.ts';
 import {MOCK_SNAPSHOT} from './mockSnapshot.ts';
 
 export interface SnapshotQueryOptions {
   simulateStale?: boolean;
+  sourceMode?: 'demo' | 'collector';
+  collectorUrl?: string;
 }
 
 /**
- * Read-only data boundary. Tries the local collector through the app server
- * proxy (/api/snapshot); when no collector is reachable, falls back to the
- * fictional demo snapshot so the deck always opens. Live queue/counts/
- * totals/alerts/health come from the collector when present.
+ * Clean read-only data boundary for Agent Deck.
+ * Defaults to the reconciled fictional Demo snapshot (`MOCK_SNAPSHOT`).
+ * When explicitly pointed to a localhost/Tailscale collector in `collector` mode,
+ * requests `GET <collectorUrl>/api/snapshot` and reconciles counts/totals identically.
  */
 export async function getSnapshot(
   options: SnapshotQueryOptions = {}
 ): Promise<AgentDeckSnapshot> {
-  const base: AgentDeckSnapshot = structuredClone(MOCK_SNAPSHOT);
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
-    const response = await fetch('/api/snapshot', {signal: controller.signal, headers: {accept: 'application/json'}});
-    clearTimeout(timer);
-    if (response.ok) {
-      const data: unknown = await response.json();
-      if (isCollectorSnapshot(data)) {
-        const live = applyCollectorSnapshot(base, data);
-        if (options.simulateStale) live.health.stale = true;
-        return reconcileSnapshotTotals(live);
-      }
+  if (options.sourceMode === 'collector' && options.collectorUrl) {
+    const trimmed = options.collectorUrl.trim().replace(/\/+$/, '');
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Collector URL must use http or https');
     }
-  } catch {
-    // No collector reachable: honest demo fallback below.
+    const res = await fetch(`${trimmed}/api/snapshot`, {
+      headers: {Accept: 'application/json'},
+    });
+    if (!res.ok) {
+      throw new Error(`Collector returned HTTP ${res.status}`);
+    }
+    const remote = (await res.json()) as AgentDeckSnapshot;
+    if (options.simulateStale) {
+      remote.health.stale = true;
+    }
+    return reconcileSnapshotTotals(remote);
   }
+
+  const clone: AgentDeckSnapshot = structuredClone(MOCK_SNAPSHOT);
   if (options.simulateStale) {
-    base.health.stale = true;
+    clone.health.stale = true;
   }
-  return reconcileSnapshotTotals(base);
+  return reconcileSnapshotTotals(clone);
 }

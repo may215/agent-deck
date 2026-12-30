@@ -1,10 +1,18 @@
-import type {AgentDeckSnapshot, CardStatus, DeckCard, QueueCounts} from '../types/snapshot.ts';
+import type {
+  AgentDeckSnapshot,
+  AgentSourceTool,
+  CardStatus,
+  DeckCard,
+  QueueCounts,
+} from '../types/snapshot.ts';
 
 export interface QueueColumnFilters {
   searchQuery?: string;
   projectFilter?: string;
   agentFilter?: string;
   statusFilter?: 'all' | CardStatus;
+  toolFilter?: 'all' | AgentSourceTool;
+  hostFilter?: 'all' | string;
 }
 
 export interface QueueColumnView {
@@ -60,11 +68,15 @@ export function filterQueueCards(
   const projectFilter = filters.projectFilter ?? 'all';
   const agentFilter = filters.agentFilter ?? 'all';
   const statusFilter = filters.statusFilter ?? 'all';
+  const toolFilter = filters.toolFilter ?? 'all';
+  const hostFilter = filters.hostFilter ?? 'all';
 
   return cards.filter((card) => {
     if (projectFilter !== 'all' && card.project !== projectFilter) return false;
     if (agentFilter !== 'all' && card.agent !== agentFilter) return false;
     if (statusFilter !== 'all' && card.status !== statusFilter) return false;
+    if (toolFilter !== 'all' && (card.sourceTool ?? 'opencode') !== toolFilter) return false;
+    if (hostFilter !== 'all' && (card.hostId ?? 'mac-studio-local') !== hostFilter) return false;
     if (q) {
       const haystack = [
         card.id,
@@ -72,6 +84,8 @@ export function filterQueueCards(
         card.project,
         card.agent,
         card.model,
+        card.sourceTool,
+        card.hostId,
         card.lastActivity,
         card.currentStep,
       ]
@@ -101,7 +115,9 @@ export function computeQueueColumnsView(
     (filters.searchQuery ?? '').trim() !== '' ||
     (filters.projectFilter ?? 'all') !== 'all' ||
     (filters.agentFilter ?? 'all') !== 'all' ||
-    (filters.statusFilter ?? 'all') !== 'all';
+    (filters.statusFilter ?? 'all') !== 'all' ||
+    (filters.toolFilter ?? 'all') !== 'all' ||
+    (filters.hostFilter ?? 'all') !== 'all';
 
   const counts = deriveQueueCountsFromCards(cards);
   const filteredCards = filterQueueCards(cards, filters);

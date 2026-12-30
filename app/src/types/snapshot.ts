@@ -1,5 +1,16 @@
 export type CardStatus = 'running' | 'waiting' | 'parked' | 'done';
 
+export type AgentSourceTool = 'opencode' | 'claude-code' | 'codex' | 'generic-queue';
+
+export type HostTransportKind = 'localhost' | 'tailscale' | 'signed-push';
+
+export interface PendingPermissionRequest {
+  id: string;
+  tool: string;
+  summaryEn: string;
+  summaryHe: string;
+}
+
 export interface TokenBreakdown {
   input: number | null;
   output: number | null;
@@ -35,6 +46,24 @@ export interface CardAuditDetail {
   timeline: CardAuditEvent[] | null;
 }
 
+export interface CardChangeCommit {
+  hash: string;
+  message: string;
+  time: string;
+}
+
+export interface CardChangesSummary {
+  branch: string;
+  prNumber: string | null;
+  prUrl: string | null;
+  files: string[];
+  additions: number;
+  deletions: number;
+  commits: CardChangeCommit[];
+  checks: CiCheckItem[];
+  readOnlyVerified: true;
+}
+
 export interface DeckCard {
   id: string;
   title: string;
@@ -55,6 +84,10 @@ export interface DeckCard {
   reportText: string | null;
   verification: CardVerification | null;
   audit?: CardAuditDetail | null;
+  changes?: CardChangesSummary | null;
+  sourceTool?: AgentSourceTool;
+  hostId?: string;
+  permissionPending?: PendingPermissionRequest | null;
 }
 
 export type SessionStatus = 'busy' | 'idle' | 'error';
@@ -65,6 +98,24 @@ export interface SessionToolCall {
   summary: string | null;
   time: string | null;
   status: 'ok' | 'running' | 'error' | null;
+}
+
+export interface SessionContextPart {
+  kind: 'history' | 'files' | 'tools' | 'system';
+  tokens: number;
+}
+
+export interface SessionContextTopFile {
+  path: string;
+  tokens: number;
+}
+
+export interface SessionContextDetail {
+  used: number;
+  limit: number;
+  parts: SessionContextPart[];
+  topFiles: SessionContextTopFile[];
+  compactionPredictedInMinutes: number | null;
 }
 
 export interface AgentSession {
@@ -83,12 +134,15 @@ export interface AgentSession {
   endOffsetMinutes: number | null;
   contextPercent: number | null;
   contextLimitTokens?: number | null;
+  context?: SessionContextDetail | null;
   lastTool: string | null;
   lastToolCall: SessionToolCall | null;
   recentTools: SessionToolCall[] | null;
   tokens: TokenBreakdown | null;
   tokensTotal: number | null;
   costUsd: number | null;
+  sourceTool?: AgentSourceTool;
+  hostId?: string;
 }
 
 export interface DeckAlert {
@@ -169,6 +223,17 @@ export interface QuotaWindowMetric {
   resetLabelHe: string;
   burnRateTokensPerHour: number;
   projectedDepletionHours: number | null;
+}
+
+export interface ProviderQuotaEntry {
+  id: string;
+  provider: string;
+  model: string;
+  window: '5h' | 'weekly';
+  used: number;
+  limit: number;
+  resetsAt: string;
+  burnRatePerHour: number;
 }
 
 export interface QuotaSummary {
@@ -262,10 +327,22 @@ export interface ConfigHealthCheck {
   id: 'hooks' | 'settings' | 'skills' | 'mcp' | 'model-server';
   status: 'pass' | 'warn' | 'fail';
   latencyMs: number | null;
+  lastCheckedAt?: string;
   detailEn: string;
   detailHe: string;
   remediationEn: string;
   remediationHe: string;
+}
+
+export interface StoredSnapshotEntry {
+  id: string;
+  capturedAt: string;
+  doneToday: number;
+  totalToday: number;
+  tokensToday: number;
+  costUsdToday: number;
+  mismatchCount: number;
+  activeCards: number;
 }
 
 export interface ActivityHeatmapCell {
@@ -294,12 +371,72 @@ export interface PreviousPeriodComparison {
   prevVerificationRatePct: number;
 }
 
+export interface HostNodeSummary {
+  id: string;
+  name: string;
+  kind: 'mac' | 'vps' | 'ci';
+  transport: HostTransportKind;
+  endpointLabel: string;
+  reachable: boolean;
+  stale: boolean;
+  opencodeVersion: string | null;
+  lastHeartbeatAgeSec: number;
+  tokenConfigured: boolean;
+  queueWaiting: number;
+  queueRunning: number;
+  queueParked: number;
+  queueDone: number;
+}
+
+export interface CollectorDiagnostics {
+  sourceMode: 'mock' | 'local-sqlite-jsonl' | 'remote-tailscale';
+  opencodeDbMode: 'query-only' | 'unavailable';
+  opencodeDbPathLabel: string;
+  serveStatus: 'up' | 'degraded' | 'offline';
+  historyStoreType: 'mock' | 'sqlite' | 'jsonl';
+  historyRecordCount: number;
+  adaptersActive: AgentSourceTool[];
+  securityPosture: 'localhost-tailscale-only';
+  mcpServerEnabled: boolean;
+  mcpEndpointLabel: string;
+  aiAnalyzeEnabled: boolean;
+}
+
+export type ControlActionType =
+  | 'approve-permission'
+  | 'deny-permission'
+  | 'stop-card'
+  | 'steer-card'
+  | 'toggle-kill-switch'
+  | 'pause-queue'
+  | 'resume-queue'
+  | 'undo-control';
+
+export interface ControlAuditEntry {
+  id: string;
+  timestamp: string;
+  action: ControlActionType;
+  targetType: 'card' | 'queue' | 'host' | 'permission' | 'global';
+  targetId: string;
+  targetLabel: string;
+  actor: string;
+  reason: string;
+  mode: 'demo-confirmed' | 'collector-api';
+  previousState: string;
+  nextState: string;
+  verifiedByConfirmation: true;
+  reversible?: boolean;
+  undoneByAuditId?: string | null;
+}
+
 export interface SnapshotHealth {
   hostReachable: boolean;
   opencodeVersion: string | null;
   stopPresent: boolean;
+  queuePaused?: boolean;
   stale: boolean;
   capturedAt: string;
+  checks?: ConfigHealthCheck[];
 }
 
 export interface AgentDeckSnapshot {
@@ -311,12 +448,16 @@ export interface AgentDeckSnapshot {
   totals: TotalsSummary;
   needsMeInbox?: NeedsMeItem[];
   quotas?: QuotaSummary;
+  providerQuotas?: ProviderQuotaEntry[];
   loopAlerts?: LoopDetectionAlert[];
   contextComposition?: ContextCompositionBreakdown;
   gitChanges?: GitChangesSummary;
   historicalSessions?: HistoricalSessionRecord[];
+  snapshotHistory?: StoredSnapshotEntry[];
   configHealth?: ConfigHealthCheck[];
   previousPeriod?: PreviousPeriodComparison;
   activityHeatmap?: ActivityHeatmapCell[];
   sankeyFlows?: SankeyEdgeRecord[];
+  hosts?: HostNodeSummary[];
+  collectorDiagnostics?: CollectorDiagnostics;
 }

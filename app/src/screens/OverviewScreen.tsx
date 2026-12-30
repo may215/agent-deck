@@ -3,7 +3,11 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Copy,
+  Cpu,
+  Database,
   GitBranch,
+  HardDrive,
+  Lock,
   PauseCircle,
   Server,
   ShieldCheck,
@@ -12,6 +16,12 @@ import {
 import type {Locale, TranslationDict} from '../i18n/translations.ts';
 import type {AgentDeckSnapshot, AgentSession, DeckCard} from '../types/snapshot.ts';
 import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/format.ts';
+import {
+  getHostDisplayName,
+  getSourceToolLabel,
+  getStaleHosts,
+  summarizeByTool,
+} from '../lib/multiAdapterHosts.ts';
 import {deriveQueueCountsFromCards} from '../lib/queueCounts.ts';
 import {
   AnimatedNumber,
@@ -63,6 +73,11 @@ export function OverviewScreen({
 
   const mainSession = sessions.find((s) => s.parentId === null) ?? null;
   const subagents = sessions.filter((s) => s.parentId !== null);
+
+  const toolSummary = summarizeByTool(snapshot);
+  const hosts = snapshot.hosts ?? [];
+  const staleHosts = getStaleHosts(snapshot);
+  const diag = snapshot.collectorDiagnostics;
 
   const runningActiveTokens = runningCard?.tokens
     ? (runningCard.tokens.input ?? 0) +
@@ -157,12 +172,21 @@ export function OverviewScreen({
                     stale={isStale || animationsPaused}
                   />
                   <TokenStreamPulses active={streamActive} />
-                  <div className="flex items-center gap-2 text-xs leading-4 text-slate-600 dark:text-slate-300">
+                  <div className="flex flex-wrap items-center gap-2 text-xs leading-4 text-slate-600 dark:text-slate-300">
                     <span>{formatMissing(runningCard.project)}</span>
                     <span aria-hidden="true">·</span>
                     <span>{formatMissing(runningCard.agent)}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono">{formatMissing(runningCard.model)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="px-2 py-0.5 rounded-md bg-indigo-500/12 border border-[var(--glass-rim-subtle)] font-mono text-[11px] text-indigo-900 dark:text-indigo-200">
+                      {getSourceToolLabel(runningCard.sourceTool, locale)}
+                    </span>
+                    {runningCard.hostId && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-500/10 border border-[var(--surface-divider)] font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                        {getHostDisplayName(snapshot, runningCard.hostId)}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <h2 className="text-2xl leading-8 font-bold text-slate-900 dark:text-white text-balance">
@@ -471,7 +495,11 @@ export function OverviewScreen({
                   </p>
                   <p className="text-xs leading-4 text-slate-500 dark:text-slate-400">
                     {formatMissing(card.project)} · {formatMissing(card.agent)} ·{' '}
-                    <span className="font-mono">{formatMissing(card.model)}</span>
+                    <span className="font-mono">{formatMissing(card.model)}</span> ·{' '}
+                    <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                      {getSourceToolLabel(card.sourceTool, locale)}
+                    </span>
+                    {card.hostId ? ` · ${getHostDisplayName(snapshot, card.hostId)}` : ''}
                   </p>
                 </div>
                 <span className="text-xs leading-4 font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
@@ -591,6 +619,148 @@ export function OverviewScreen({
           </div>
         </GlassCard>
       </div>
+
+      {/* Row 4: Collector Depth & Security Posture Strip (12 cols) */}
+      {diag && (
+        <GlassCard className="col-span-4 lg:col-span-12 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-4 text-xs leading-4 text-slate-700 dark:text-slate-200">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Database className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+              <span>{t.opencodeDbLabel}:</span>
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
+                {diag.opencodeDbMode}
+              </span>
+            </span>
+            <span aria-hidden="true" className="text-slate-400 hidden sm:inline">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Cpu className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+              <span>{t.opencodeServeLabel}:</span>
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
+                {diag.serveStatus}
+              </span>
+            </span>
+            <span aria-hidden="true" className="text-slate-400 hidden sm:inline">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <HardDrive className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+              <span>{t.historyStoreLabel}:</span>
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
+                {diag.historyStoreType}
+              </span>
+            </span>
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-600/30 bg-emerald-500/10 text-xs leading-4 font-medium text-emerald-950 dark:text-emerald-100">
+            <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t.securityPostureLocalOnly}</span>
+          </div>
+        </GlassCard>
+      )}
+
+      {/* Row 5: Multi-Tool Adapters (5 cols) + Hosts & Remote Servers (7 cols) */}
+      <GlassCard className="col-span-4 lg:col-span-5 p-5 sm:p-6 flex flex-col gap-4">
+        <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white">
+          {t.multiToolOverviewTitle}
+        </h2>
+        <div className="grid grid-cols-2 gap-3">
+          {toolSummary.map((row) => (
+            <div
+              key={row.tool}
+              className="rounded-xl p-3.5 border border-[var(--surface-divider)] bg-indigo-500/5 flex flex-col gap-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs leading-4 font-bold text-slate-900 dark:text-white truncate">
+                  {getSourceToolLabel(row.tool, locale)}
+                </span>
+                <span className="font-mono text-sm leading-5 font-bold tabular-nums text-indigo-700 dark:text-indigo-300">
+                  {row.totalCards}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] leading-4 text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                <span>
+                  {t.queueRunning}: {row.running}
+                </span>
+                <span>·</span>
+                <span>
+                  {t.queueDoneToday}: {row.done}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </GlassCard>
+
+      <GlassCard className="col-span-4 lg:col-span-7 p-5 sm:p-6 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg leading-7 font-bold text-slate-900 dark:text-white">
+            {t.multiHostOverviewTitle}
+          </h2>
+          <span className="text-xs leading-4 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+            {hosts.length}
+          </span>
+        </div>
+
+        {staleHosts.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-xl p-3 border border-amber-500/45 bg-amber-500/10 flex items-center gap-2.5 text-xs leading-4 text-amber-950 dark:text-amber-100"
+          >
+            <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-300 shrink-0" aria-hidden="true" />
+            <span>
+              <strong>{t.staleHostAlertTitle}:</strong>{' '}
+              {staleHosts.map((h) => h.name).join(', ')} — {t.staleHostAlertDesc}
+            </span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {hosts.map((host) => {
+            const transportLabel =
+              host.transport === 'localhost'
+                ? t.hostTransportLocal
+                : host.transport === 'tailscale'
+                  ? t.hostTransportTailscale
+                  : t.hostTransportPush;
+            return (
+              <div
+                key={host.id}
+                className={[
+                  'rounded-xl p-3.5 border flex flex-col gap-2',
+                  host.stale || !host.reachable
+                    ? 'border-amber-500/45 bg-amber-500/10'
+                    : 'border-[var(--surface-divider)] bg-indigo-500/5',
+                ].join(' ')}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs leading-4 font-bold text-slate-900 dark:text-white truncate">
+                    {host.name}
+                  </span>
+                  <StatusCapsule
+                    tone={host.stale || !host.reachable ? 'unverified' : 'verified'}
+                    label={transportLabel}
+                    stale={host.stale}
+                  />
+                </div>
+                <span className="font-mono text-[11px] leading-4 text-slate-600 dark:text-slate-300 truncate">
+                  {formatMissing(host.endpointLabel)}
+                </span>
+                <div className="flex items-center justify-between text-[11px] leading-4 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                  <span>
+                    {t.hostHeartbeatLabel}: {host.lastHeartbeatAgeSec}
+                    {t.secondsUnit}
+                  </span>
+                  <span>
+                    {host.queueRunning}/{host.queueWaiting + host.queueRunning + host.queueParked}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </GlassCard>
     </div>
   );
 }

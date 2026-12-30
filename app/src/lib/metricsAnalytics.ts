@@ -340,3 +340,91 @@ export function buildMetricsJson(
     2
   );
 }
+
+export interface CostForecastAndAnomalies {
+  dailyAvgCostUsd: number;
+  projected7dCostUsd: number;
+  projected30dCostUsd: number;
+  dailyAvgTokens: number;
+  todayVsAvgRatio: number;
+  anomalies: Array<{
+    id: string;
+    severity: 'warning' | 'critical';
+    kind: 'token-spike' | 'over-budget-card' | 'mismatch-rate' | 'loop-detected';
+    titleEn: string;
+    titleHe: string;
+    detailEn: string;
+    detailHe: string;
+  }>;
+}
+
+export function computeCostForecastAndAnomalies(
+  snapshot: AgentDeckSnapshot
+): CostForecastAndAnomalies {
+  const daily = snapshot.totals.sevenDays.daily;
+  const days = Math.max(1, daily.length);
+  const total7dCost = daily.reduce((acc, d) => acc + d.costUsd, 0);
+  const total7dTokens = daily.reduce((acc, d) => acc + d.tokens, 0);
+  const dailyAvgCostUsd = Number((total7dCost / days).toFixed(2));
+  const dailyAvgTokens = Math.round(total7dTokens / days);
+  const projected7dCostUsd = Number((dailyAvgCostUsd * 7).toFixed(2));
+  const projected30dCostUsd = Number((dailyAvgCostUsd * 30).toFixed(2));
+  const todayVsAvgRatio =
+    dailyAvgTokens > 0 ? Number((snapshot.totals.today.tokens / dailyAvgTokens).toFixed(2)) : 1;
+
+  const anomalies: CostForecastAndAnomalies['anomalies'] = [];
+
+  if (todayVsAvgRatio >= 1.25) {
+    anomalies.push({
+      id: 'anom-token-spike',
+      severity: todayVsAvgRatio >= 1.5 ? 'critical' : 'warning',
+      kind: 'token-spike',
+      titleEn: `Token burn ${todayVsAvgRatio.toFixed(2)}× above 7-day daily average`,
+      titleHe: `צריכת טוקנים גבוהה פי ${todayVsAvgRatio.toFixed(2)} מממוצע 7 הימים`,
+      detailEn: `Today: ${snapshot.totals.today.tokens.toLocaleString()} tokens vs 7d avg ${dailyAvgTokens.toLocaleString()}.`,
+      detailHe: `היום: ${snapshot.totals.today.tokens.toLocaleString()} טוקנים מול ממוצע יומי ${dailyAvgTokens.toLocaleString()}.`,
+    });
+  }
+
+  const overBudgetCards = snapshot.cards.filter((c) => {
+    const maxTokens = c.budget?.maxTokens ?? null;
+    if (!maxTokens || !c.tokens) return false;
+    const active =
+      (c.tokens.input ?? 0) + (c.tokens.output ?? 0) + (c.tokens.reasoning ?? 0);
+    return active > maxTokens;
+  });
+  if (overBudgetCards.length > 0) {
+    anomalies.push({
+      id: 'anom-over-budget',
+      severity: 'warning',
+      kind: 'over-budget-card',
+      titleEn: `${overBudgetCards.length} card(s) exceeded token budget`,
+      titleHe: `${overBudgetCards.length} כרטיסים חרגו מתקציב הטוקנים`,
+      detailEn: overBudgetCards.map((c) => c.title).join(', '),
+      detailHe: overBudgetCards.map((c) => c.title).join(', '),
+    });
+  }
+
+  const loopCount = snapshot.loopAlerts?.length ?? 0;
+  if (loopCount > 0) {
+    anomalies.push({
+      id: 'anom-loop',
+      severity: 'warning',
+      kind: 'loop-detected',
+      titleEn: `${loopCount} repeated tool-loop anomaly detected`,
+      titleHe: `זוהתה אנומליית לולאת כלים חוזרת (${loopCount})`,
+      detailEn: snapshot.loopAlerts?.[0]?.summaryEn ?? '',
+      detailHe: snapshot.loopAlerts?.[0]?.summaryHe ?? '',
+    });
+  }
+
+  return {
+    dailyAvgCostUsd,
+    projected7dCostUsd,
+    projected30dCostUsd,
+    dailyAvgTokens,
+    todayVsAvgRatio,
+    anomalies,
+  };
+}
+

@@ -43,11 +43,18 @@ export interface AlertsThresholdsSettings {
   notifyWebhookPlaceholder: boolean;
 }
 
+export interface ManualQuotaLimits {
+  fiveHourTokens: number | null;
+  weeklyTokens: number | null;
+}
+
 export interface CollectorSettings {
   collectorUrl: string;
   dataContractVersion: string;
   staleThresholdSec: number;
   projectAllowlist: string[];
+  historyRetentionDays: number;
+  manualQuotaLimits: ManualQuotaLimits;
 }
 
 export type MessagingChannelId = 'slack' | 'discord' | 'telegram' | 'email' | 'webhook';
@@ -159,7 +166,7 @@ export const PALETTE_PRESETS: Record<
 
 export function createDefaultSettings(): DeckSettings {
   return {
-    locale: 'he',
+    locale: 'en',
     theme: 'light',
     glassQuality: 'auto',
     colors: {
@@ -192,6 +199,11 @@ export function createDefaultSettings(): DeckSettings {
       dataContractVersion: '1.1.0 (AgentDeckSnapshot)',
       staleThresholdSec: 120,
       projectAllowlist: ['demo-crm', 'demo-billing'],
+      historyRetentionDays: 30,
+      manualQuotaLimits: {
+        fiveHourTokens: null,
+        weeklyTokens: null,
+      },
     },
     messaging: createDefaultMessagingSettings(),
   };
@@ -443,6 +455,16 @@ function sanitizeCollectorSettings(
       )
     : [...fallback.projectAllowlist];
 
+  const rawManual =
+    obj.manualQuotaLimits && typeof obj.manualQuotaLimits === 'object'
+      ? (obj.manualQuotaLimits as Record<string, unknown>)
+      : {};
+  const parseOptLimit = (v: unknown): number | null => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return Math.round(n);
+  };
+
   return {
     collectorUrl:
       typeof obj.collectorUrl === 'string' && obj.collectorUrl.trim()
@@ -451,6 +473,16 @@ function sanitizeCollectorSettings(
     dataContractVersion: fallback.dataContractVersion,
     staleThresholdSec: clampInt(obj.staleThresholdSec, 15, 3600, fallback.staleThresholdSec),
     projectAllowlist: allowlist,
+    historyRetentionDays: clampInt(
+      obj.historyRetentionDays,
+      1,
+      365,
+      fallback.historyRetentionDays
+    ),
+    manualQuotaLimits: {
+      fiveHourTokens: parseOptLimit(rawManual.fiveHourTokens),
+      weeklyTokens: parseOptLimit(rawManual.weeklyTokens),
+    },
   };
 }
 
@@ -516,7 +548,7 @@ export function loadPersistedSettings(): DeckSettings {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     return {
-      locale: parsed.locale === 'en' ? 'en' : 'he',
+      locale: parsed.locale === 'he' ? 'he' : 'en',
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       glassQuality:
         parsed.glassQuality === 'high' || parsed.glassQuality === 'reduced'

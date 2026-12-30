@@ -4,7 +4,7 @@ import {
   AlertTriangle,
   BarChart3,
   ChevronLeft,
-  Cpu,
+  Command,
   FileCheck2,
   GitBranch,
   Globe,
@@ -17,6 +17,7 @@ import {
   Play,
   RefreshCw,
   Settings,
+  ShieldAlert,
   Sun,
   TrendingUp,
   X,
@@ -28,6 +29,7 @@ import type {AgentDeckSnapshot} from '../types/snapshot.ts';
 import {deriveQueueCountsFromCards} from '../lib/queueCounts.ts';
 import {resolveTopBarControlLabels} from '../lib/topBarControls.ts';
 import {StatusCapsule} from './GlassPrimitives.tsx';
+import {BrandIcon} from './BrandIcon.tsx';
 import {PWAInstallButton} from './PWAInstallButton.tsx';
 
 export type ScreenId =
@@ -39,6 +41,7 @@ export type ScreenId =
   | 'tokens'
   | 'metrics'
   | 'reports'
+  | 'control'
   | 'settings';
 
 interface AppShellProps {
@@ -58,6 +61,8 @@ interface AppShellProps {
   animationsPaused: boolean;
   activityLevel: 'idle' | 'busy' | 'high' | 'stale';
   inboxOpenCount: number;
+  v2Armed?: boolean;
+  onOpenCommandPalette?: () => void;
   t: TranslationDict;
   children: React.ReactNode;
 }
@@ -79,6 +84,8 @@ export function AppShell({
   animationsPaused,
   activityLevel,
   inboxOpenCount,
+  v2Armed = false,
+  onOpenCommandPalette,
   t,
   children,
 }: AppShellProps) {
@@ -111,6 +118,7 @@ export function AppShell({
     {id: 'tokens', label: t.navTokens, stage: 4, Icon: BarChart3},
     {id: 'metrics', label: t.navMetrics, stage: 7, Icon: TrendingUp},
     {id: 'reports', label: t.navReports, stage: 5, Icon: FileCheck2},
+    {id: 'control', label: t.navControl, stage: 8, Icon: ShieldAlert},
     {id: 'settings', label: t.navSettings, stage: 6, Icon: Settings},
   ];
 
@@ -170,9 +178,7 @@ export function AppShell({
               onClick={() => handleSelectNav('overview')}
               className="min-h-[44px] flex items-center gap-3 rounded-xl px-1.5 text-start focus-visible:outline-2 focus-visible:outline-indigo-600 min-w-0"
             >
-              <span className="h-9 w-9 rounded-xl bg-gradient-to-br from-indigo-600 via-indigo-500 to-cyan-500 text-white inline-flex items-center justify-center shrink-0 shadow-sm">
-                <Cpu className="h-5 w-5" />
-              </span>
+              <BrandIcon className="h-9 w-9 shrink-0 drop-shadow-sm" />
               {(!sidebarCollapsed || mobileMenuOpen) && (
                 <span className="text-sm leading-5 font-bold text-slate-900 dark:text-white truncate">
                   {t.appName}
@@ -243,9 +249,11 @@ export function AppShell({
         {/* Sidebar Footer: Version + Collapse Toggle */}
         <div className="p-2 flex flex-col gap-2 border-t border-[var(--surface-divider)]">
           {(!sidebarCollapsed || mobileMenuOpen) && (
-            <div className="px-2 py-1 flex items-center justify-between text-xs leading-4 text-slate-600 dark:text-slate-300">
-              <span>{t.readOnlyBadge}</span>
-              <span className="font-mono tabular-nums">v{APP_VERSION}</span>
+            <div className="px-2 py-1 flex items-center justify-between text-xs leading-4 text-slate-600 dark:text-slate-300 gap-2">
+              <span className="truncate">
+                {v2Armed ? t.controlModeArmedBadge : t.readOnlyBadge}
+              </span>
+              <span className="font-mono tabular-nums shrink-0">v{APP_VERSION}</span>
             </div>
           )}
           <button
@@ -311,6 +319,19 @@ export function AppShell({
               </div>
 
               <PWAInstallButton t={t} compact />
+
+              {onOpenCommandPalette && (
+                <button
+                  type="button"
+                  onClick={onOpenCommandPalette}
+                  aria-label={t.cmdPaletteOpenBtn}
+                  title={t.cmdPaletteOpenBtn}
+                  className="min-h-[44px] px-2.5 inline-flex items-center gap-1.5 rounded-xl text-xs leading-4 font-medium text-slate-700 dark:text-slate-200 hover:bg-indigo-500/10 focus-visible:outline-2 focus-visible:outline-indigo-600 transition whitespace-nowrap"
+                >
+                  <Command className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="hidden xl:inline font-mono">⌘K</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -398,6 +419,17 @@ export function AppShell({
                   {t.staleBannerDesc}
                 </p>
               </div>
+            </div>
+          )}
+
+          {/* Operator Queue Paused Banner (from confirmed v2 control action) */}
+          {snapshot?.health.queuePaused && (
+            <div
+              role="status"
+              className="liquid-glass-card rounded-xl p-4 border-indigo-500/45 bg-indigo-500/10 flex items-center gap-3 text-sm leading-5 font-medium text-indigo-950 dark:text-indigo-100"
+            >
+              <ShieldAlert className="h-5 w-5 text-indigo-700 dark:text-indigo-300 shrink-0" aria-hidden="true" />
+              <span>{t.controlQueuePausedBanner}</span>
             </div>
           )}
 

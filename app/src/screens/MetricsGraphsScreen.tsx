@@ -25,9 +25,12 @@ import {
   buildMetricsAnalytics,
   buildMetricsCsv,
   buildMetricsJson,
+  computeCostForecastAndAnomalies,
 } from '../lib/metricsAnalytics.ts';
+import {computeQuotaGauge} from '../lib/quotasAndContext.ts';
 import {getQuotaThresholdLevel} from '../lib/needsMeInbox.ts';
 import {formatInteger, formatUsd} from '../lib/format.ts';
+import type {ManualQuotaLimits} from '../config/settingsStore.ts';
 import {APP_VERSION} from '../config/version.ts';
 import {GlassCard, StatusCapsule} from '../components/GlassPrimitives.tsx';
 
@@ -35,6 +38,9 @@ interface MetricsGraphsScreenProps {
   snapshot: AgentDeckSnapshot;
   locale: Locale;
   silentCardMinutesThreshold: number;
+  manualQuotaLimits?: ManualQuotaLimits;
+  v2Armed?: boolean;
+  onOpenControlPlane?: () => void;
   reducedMotion: boolean;
   onSelectCard: (card: DeckCard) => void;
   onSelectSession: (session: AgentSession) => void;
@@ -181,6 +187,9 @@ export function MetricsGraphsScreen({
   snapshot,
   locale,
   silentCardMinutesThreshold,
+  manualQuotaLimits,
+  v2Armed = false,
+  onOpenControlPlane,
   onSelectCard,
   onSelectSession,
   onNotify,
@@ -194,6 +203,24 @@ export function MetricsGraphsScreen({
   const metrics = useMemo(
     () => buildMetricsAnalytics(snapshot, silentCardMinutesThreshold),
     [snapshot, silentCardMinutesThreshold]
+  );
+
+  const forecastAndAnomalies = useMemo(
+    () => computeCostForecastAndAnomalies(snapshot),
+    [snapshot]
+  );
+
+  const computedProviderQuotas = useMemo(
+    () =>
+      (snapshot.providerQuotas ?? []).map((entry) =>
+        computeQuotaGauge(
+          entry,
+          entry.window === '5h'
+            ? manualQuotaLimits?.fiveHourTokens
+            : manualQuotaLimits?.weeklyTokens
+        )
+      ),
+    [snapshot.providerQuotas, manualQuotaLimits]
   );
 
   // RTL chart mirroring: reverse chronological order visually on horizontal charts in RTL so "today" sits on the left
@@ -508,9 +535,144 @@ export function MetricsGraphsScreen({
               {renderQuotaWindow(t.quotaWeeklyLabel, metrics.quotas.weekly)}
             </div>
           )}
+
+          {/* Delta 1: Per-provider & model gauges + honest read-only v1 kill switch status */}
+          <div className="pt-3 border-t border-[var(--surface-divider)] flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                {t.providerQuotasTitle}
+              </h4>
+              {v2Armed && onOpenControlPlane ? (
+                <button
+                  type="button"
+                  onClick={onOpenControlPlane}
+                  className="text-[11px] font-medium px-2.5 py-1 rounded-lg border border-red-500/40 bg-red-500/10 text-red-900 dark:text-red-200 hover:bg-red-500/20"
+                >
+                  {t.controlActionKillSwitch}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  title={t.quotaKillSwitchReadOnlyHint}
+                  className="text-[11px] font-medium px-2.5 py-1 rounded-lg border border-slate-400/35 bg-slate-500/10 text-slate-600 dark:text-slate-300 opacity-65 cursor-not-allowed"
+                >
+                  STOP · {t.readOnlyBadge}
+                </button>
+              )}
+            </div>
+            {computedProviderQuotas.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">{t.providerQuotasEmpty}</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {computedProviderQuotas.map((q) => {
+                  const tone =
+                    q.alertLevel === 'crit95'
+                      ? 'error'
+                      : q.alertLevel === 'warn85' || q.alertLevel === 'warn70'
+                        ? 'unverified'
+                        : 'verified';
+                  return (
+                    <div
+                      key={q.id}
+                      className="rounded-xl p-3 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40 flex flex-col gap-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {q.provider} · {q.window}
+                        </span>
+                        <StatusCapsule tone={tone} label={`${q.usedPct}%`} />
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate">
+                        {q.model}
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className={[
+                            'h-full rounded-full',
+                            q.alertLevel === 'crit95'
+                              ? 'bg-red-500'
+                              : q.alertLevel === 'warn85' || q.alertLevel === 'warn70'
+                                ? 'bg-amber-500'
+                                : 'bg-indigo-600',
+                          ].join(' ')}
+                          style={{width: `${Math.min(100, q.usedPct)}%`}}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        <span>
+                          {formatInteger(q.used, numLocale)} / {formatInteger(q.limit, numLocale)}
+                        </span>
+                        <span>
+                          {t.quotaHoursToEmpty}:{' '}
+                          {q.hoursToEmpty !== null ? `${q.hoursToEmpty}h` : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </GlassCard>
 
         <div className="lg:col-span-6 flex flex-col gap-4">
+          {/* Delta 10: Cost Forecast & Anomaly Alerts */}
+          <GlassCard className="p-5 flex flex-col gap-3">
+            <h3 className="text-base leading-6 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Flame className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+              <span>{t.costForecastTitle}</span>
+            </h3>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-xl p-3 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  {t.costDailyAvg}
+                </span>
+                <strong className="text-sm font-mono tabular-nums text-slate-900 dark:text-white">
+                  {formatUsd(forecastAndAnomalies.dailyAvgCostUsd)}
+                </strong>
+              </div>
+              <div className="rounded-xl p-3 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  {t.costProjected7d}
+                </span>
+                <strong className="text-sm font-mono tabular-nums text-indigo-700 dark:text-indigo-300">
+                  {formatUsd(forecastAndAnomalies.projected7dCostUsd)}
+                </strong>
+              </div>
+              <div className="rounded-xl p-3 border border-[var(--surface-divider)] bg-white/45 dark:bg-slate-900/40">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  {t.costProjected30d}
+                </span>
+                <strong className="text-sm font-mono tabular-nums text-slate-900 dark:text-white">
+                  {formatUsd(forecastAndAnomalies.projected30dCostUsd)}
+                </strong>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                {t.anomaliesTitle} ({forecastAndAnomalies.anomalies.length})
+              </span>
+              {forecastAndAnomalies.anomalies.length === 0 ? (
+                <p className="text-xs text-emerald-800 dark:text-emerald-300">{t.anomaliesNone}</p>
+              ) : (
+                forecastAndAnomalies.anomalies.map((anom) => (
+                  <div
+                    key={anom.id}
+                    className={[
+                      'rounded-xl p-2.5 border text-xs flex flex-col gap-0.5',
+                      anom.severity === 'critical'
+                        ? 'border-red-500/40 bg-red-500/10 text-red-950 dark:text-red-100'
+                        : 'border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100',
+                    ].join(' ')}
+                  >
+                    <span className="font-bold">{isRtl ? anom.titleHe : anom.titleEn}</span>
+                    <span className="opacity-90">{isRtl ? anom.detailHe : anom.detailEn}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </GlassCard>
           {/* Loop Detection Card */}
           <GlassCard className="p-5 flex flex-col gap-3">
             <h3 className="text-base leading-6 font-bold text-slate-900 dark:text-white flex items-center gap-2">

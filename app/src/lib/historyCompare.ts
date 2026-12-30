@@ -69,3 +69,142 @@ export function summarizeConfigHealth(checks: readonly ConfigHealthCheck[]): {
     overallStatus,
   };
 }
+
+export interface SessionCompareDeltas {
+  baselineId: string;
+  targetId: string;
+  tokensDelta: number;
+  costUsdDelta: number;
+  durationMinutesDelta: number;
+  contextPeakPctDelta: number;
+  compactionsDelta: number;
+}
+
+export function computeSessionCompareDeltas(
+  baseline: HistoricalSessionRecord,
+  target: HistoricalSessionRecord
+): SessionCompareDeltas {
+  return {
+    baselineId: baseline.id,
+    targetId: target.id,
+    tokensDelta: target.tokensTotal - baseline.tokensTotal,
+    costUsdDelta: Number((target.costUsd - baseline.costUsd).toFixed(2)),
+    durationMinutesDelta: target.durationMinutes - baseline.durationMinutes,
+    contextPeakPctDelta: target.contextPeakPct - baseline.contextPeakPct,
+    compactionsDelta: target.compactions - baseline.compactions,
+  };
+}
+
+export interface OvernightReportSummary {
+  snapshotsAnalyzed: number;
+  cardsCompleted: number;
+  verifiedSessions: number;
+  mismatchesDetected: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  topSessionTitle: string | null;
+  windowStartIso: string | null;
+  windowEndIso: string | null;
+}
+
+export function buildOvernightReport(
+  snapshots: readonly import('../types/snapshot.ts').StoredSnapshotEntry[],
+  sessions: readonly HistoricalSessionRecord[]
+): OvernightReportSummary {
+  const sorted = [...snapshots].sort((a, b) => a.capturedAt.localeCompare(b.capturedAt));
+  const latest = sorted[sorted.length - 1];
+  const verifiedSessions = sessions.filter((s) => s.outcome === 'verified').length;
+  const topSession = [...sessions].sort((a, b) => b.tokensTotal - a.tokensTotal)[0] ?? null;
+
+  return {
+    snapshotsAnalyzed: sorted.length,
+    cardsCompleted: latest?.doneToday ?? sessions.filter((s) => s.outcome === 'verified').length,
+    verifiedSessions,
+    mismatchesDetected:
+      latest?.mismatchCount ?? sessions.filter((s) => s.outcome === 'mismatch').length,
+    totalTokens: latest?.tokensToday ?? sessions.reduce((acc, s) => acc + s.tokensTotal, 0),
+    totalCostUsd:
+      latest?.costUsdToday ??
+      Number(sessions.reduce((acc, s) => acc + s.costUsd, 0).toFixed(2)),
+    topSessionTitle: topSession?.title ?? null,
+    windowStartIso: sorted[0]?.capturedAt ?? null,
+    windowEndIso: latest?.capturedAt ?? null,
+  };
+}
+
+export function applyHistoryRetention<T extends {capturedAt: string}>(
+  entries: readonly T[],
+  retentionDays: number,
+  nowIso: string
+): {kept: T[]; purgedCount: number} {
+  const nowMs = Date.parse(nowIso);
+  const maxAgeMs = Math.max(1, retentionDays) * 24 * 60 * 60 * 1000;
+  const kept: T[] = [];
+  let purgedCount = 0;
+
+  for (const entry of entries) {
+    const ts = Date.parse(entry.capturedAt);
+    if (Number.isFinite(nowMs) && Number.isFinite(ts) && nowMs - ts > maxAgeMs) {
+      purgedCount += 1;
+    } else {
+      kept.push(entry);
+    }
+  }
+
+  return {kept, purgedCount};
+}
+
+/**
+ * Safely executes a read-only config health probe. If the probe throws, returns a
+ * structured 'fail' check instead of crashing the collector or UI.
+ */
+export function runSafeConfigProbe(
+  id: ConfigHealthCheck['id'],
+  probeFn: () => {
+    status: ConfigHealthCheck['status'];
+    latencyMs: number | null;
+    detailEn: string;
+    detailHe: string;
+    remediationEn: string;
+    remediationHe: string;
+  },
+  nowIso = new Date().toISOString()
+): ConfigHealthCheck {
+  try {
+    const res = probeFn();
+    return {
+      id,
+      status: res.status,
+      latencyMs: res.latencyMs,
+      lastCheckedAt: nowIso,
+      detailEn: res.detailEn,
+      detailHe: res.detailHe,
+      remediationEn: res.remediationEn,
+      remediationHe: res.remediationHe,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      id,
+      status: 'fail',
+      latencyMs: null,
+      lastCheckedAt: nowIso,
+      detailEn: `Probe failed safely: ${msg}`,
+      detailHe: `בדיקת תקינות נכשלה באופן מבוקר: ${msg}`,
+      remediationEn: `Verify local ${id} configuration and retry read-only probe.`,
+      remediationHe: `בדוק את תצורת ${id} המקומית והרץ שוב בדיקת קריאה בלבד.`,
+    };
+  }
+}
+
+export function getConfigCheckStaleAgeSec(
+  check: ConfigHealthCheck,
+  nowIso: string
+): number | null {
+  if (!check.lastCheckedAt) return null;
+  const checkMs = Date.parse(check.lastCheckedAt);
+  const nowMs = Date.parse(nowIso);
+  if (!Number.isFinite(checkMs) || !Number.isFinite(nowMs)) return null;
+  return Math.max(0, Math.round((nowMs - checkMs) / 1000));
+}
+

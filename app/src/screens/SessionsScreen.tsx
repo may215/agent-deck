@@ -9,9 +9,19 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import type {TranslationDict} from '../i18n/translations.ts';
-import type {AgentDeckSnapshot, AgentSession, SessionStatus} from '../types/snapshot.ts';
+import type {Locale, TranslationDict} from '../i18n/translations.ts';
+import type {
+  AgentDeckSnapshot,
+  AgentSession,
+  AgentSourceTool,
+  SessionStatus,
+} from '../types/snapshot.ts';
 import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/format.ts';
+import {
+  SOURCE_TOOL_IDS,
+  getHostDisplayName,
+  getSourceToolLabel,
+} from '../lib/multiAdapterHosts.ts';
 import {
   GlassCard,
   LiquidProgressBar,
@@ -23,6 +33,7 @@ import {getSessionStatusMeta} from '../components/SessionDetailDrawer.tsx';
 
 interface SessionsScreenProps {
   snapshot: AgentDeckSnapshot;
+  locale: Locale;
   animationsPaused: boolean;
   reducedMotion: boolean;
   reducedQuality: boolean;
@@ -32,6 +43,8 @@ interface SessionsScreenProps {
 
 interface SessionRowCardProps {
   session: AgentSession;
+  snapshot: AgentDeckSnapshot;
+  locale: Locale;
   depth: number;
   stale: boolean;
   animationsPaused: boolean;
@@ -43,6 +56,8 @@ interface SessionRowCardProps {
 
 function SessionRowCard({
   session,
+  snapshot,
+  locale,
   depth,
   stale,
   animationsPaused,
@@ -147,6 +162,15 @@ function SessionRowCard({
                 {formatMissing(session.model)}
                 {session.modelVariant ? ` (${session.modelVariant})` : ''}
               </span>
+              <span aria-hidden="true">·</span>
+              <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 font-mono text-[11px] text-indigo-800 dark:text-indigo-200">
+                {getSourceToolLabel(session.sourceTool, locale)}
+              </span>
+              {session.hostId && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-500/10 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                  {getHostDisplayName(snapshot, session.hostId)}
+                </span>
+              )}
             </div>
           </div>
 
@@ -269,6 +293,7 @@ function SessionRowCard({
 
 export function SessionsScreen({
   snapshot,
+  locale,
   animationsPaused,
   reducedMotion,
   reducedQuality,
@@ -279,6 +304,8 @@ export function SessionsScreen({
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | SessionStatus>('all');
+  const [toolFilter, setToolFilter] = useState<'all' | AgentSourceTool>('all');
+  const [hostFilter, setHostFilter] = useState<string>('all');
 
   const isStale = snapshot.health.stale;
 
@@ -298,17 +325,23 @@ export function SessionsScreen({
     [snapshot.sessions]
   );
 
+  const hosts = useMemo(() => snapshot.hosts ?? [], [snapshot.hosts]);
+
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
     projectFilter !== 'all' ||
     agentFilter !== 'all' ||
-    statusFilter !== 'all';
+    statusFilter !== 'all' ||
+    toolFilter !== 'all' ||
+    hostFilter !== 'all';
 
   const clearAllFilters = () => {
     setSearchQuery('');
     setProjectFilter('all');
     setAgentFilter('all');
     setStatusFilter('all');
+    setToolFilter('all');
+    setHostFilter('all');
   };
 
   const filteredSessions = useMemo(() => {
@@ -317,6 +350,8 @@ export function SessionsScreen({
       if (projectFilter !== 'all' && session.project !== projectFilter) return false;
       if (agentFilter !== 'all' && session.agent !== agentFilter) return false;
       if (statusFilter !== 'all' && session.status !== statusFilter) return false;
+      if (toolFilter !== 'all' && (session.sourceTool ?? 'opencode') !== toolFilter) return false;
+      if (hostFilter !== 'all' && (session.hostId ?? 'mac-studio-local') !== hostFilter) return false;
       if (q) {
         const haystack = [
           session.id,
@@ -325,6 +360,8 @@ export function SessionsScreen({
           session.agent,
           session.model,
           session.modelVariant,
+          session.sourceTool,
+          session.hostId,
           session.lastTool,
           session.lastToolCall?.name,
           session.lastToolCall?.summary,
@@ -336,7 +373,7 @@ export function SessionsScreen({
       }
       return true;
     });
-  }, [snapshot.sessions, projectFilter, agentFilter, statusFilter, searchQuery]);
+  }, [snapshot.sessions, projectFilter, agentFilter, statusFilter, toolFilter, hostFilter, searchQuery]);
 
   // Build hierarchical tree preserving parentId nesting even when filters match children
   const treeItems = useMemo(() => {
@@ -408,7 +445,7 @@ export function SessionsScreen({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div className="relative">
             <Search
               className="h-4 w-4 text-slate-500 dark:text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none"
@@ -462,6 +499,34 @@ export function SessionsScreen({
             <option value="busy">{t.sessionStatusBusy}</option>
             <option value="idle">{t.sessionStatusIdle}</option>
             <option value="error">{t.sessionStatusError}</option>
+          </select>
+
+          <select
+            value={toolFilter}
+            onChange={(e) => setToolFilter(e.target.value as 'all' | AgentSourceTool)}
+            aria-label={t.filterToolLabel}
+            className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
+          >
+            <option value="all">{t.filterAllTools}</option>
+            {SOURCE_TOOL_IDS.map((tool) => (
+              <option key={tool} value={tool}>
+                {getSourceToolLabel(tool, locale)}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={hostFilter}
+            onChange={(e) => setHostFilter(e.target.value)}
+            aria-label={t.filterHostLabel}
+            className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
+          >
+            <option value="all">{t.filterAllHosts}</option>
+            {hosts.map((host) => (
+              <option key={host.id} value={host.id}>
+                {host.name}
+              </option>
+            ))}
           </select>
         </div>
       </GlassCard>
@@ -621,6 +686,8 @@ export function SessionsScreen({
               <SessionRowCard
                 key={session.id}
                 session={session}
+                snapshot={snapshot}
+                locale={locale}
                 depth={depth}
                 stale={isStale}
                 animationsPaused={animationsPaused}

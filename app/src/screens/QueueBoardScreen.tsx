@@ -9,9 +9,19 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import type {TranslationDict} from '../i18n/translations.ts';
-import type {AgentDeckSnapshot, CardStatus, DeckCard} from '../types/snapshot.ts';
+import type {Locale, TranslationDict} from '../i18n/translations.ts';
+import type {
+  AgentDeckSnapshot,
+  AgentSourceTool,
+  CardStatus,
+  DeckCard,
+} from '../types/snapshot.ts';
 import {formatInteger, formatMinutes, formatMissing} from '../lib/format.ts';
+import {
+  SOURCE_TOOL_IDS,
+  getHostDisplayName,
+  getSourceToolLabel,
+} from '../lib/multiAdapterHosts.ts';
 import {computeQueueColumnsView} from '../lib/queueCounts.ts';
 import {
   GlassCard,
@@ -23,6 +33,7 @@ import {
 
 interface QueueBoardScreenProps {
   snapshot: AgentDeckSnapshot;
+  locale: Locale;
   animationsPaused: boolean;
   reducedMotion: boolean;
   reducedQuality: boolean;
@@ -32,6 +43,8 @@ interface QueueBoardScreenProps {
 
 interface QueueCardButtonProps {
   card: DeckCard;
+  snapshot: AgentDeckSnapshot;
+  locale: Locale;
   stale: boolean;
   animationsPaused: boolean;
   reducedMotion: boolean;
@@ -44,6 +57,8 @@ interface QueueCardButtonProps {
 
 function QueueCardButton({
   card,
+  snapshot,
+  locale,
   stale,
   animationsPaused,
   reducedMotion,
@@ -145,6 +160,15 @@ function QueueCardButton({
           <span>{formatMissing(card.agent)}</span>
           <span aria-hidden="true">·</span>
           <span className="font-mono">{formatMissing(card.model)}</span>
+          <span aria-hidden="true">·</span>
+          <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 font-mono text-[11px] text-indigo-800 dark:text-indigo-200">
+            {getSourceToolLabel(card.sourceTool, locale)}
+          </span>
+          {card.hostId && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-500/10 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+              {getHostDisplayName(snapshot, card.hostId)}
+            </span>
+          )}
         </div>
       </div>
 
@@ -199,6 +223,7 @@ function QueueCardButton({
 
 export function QueueBoardScreen({
   snapshot,
+  locale,
   animationsPaused,
   reducedMotion,
   reducedQuality,
@@ -209,6 +234,8 @@ export function QueueBoardScreen({
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | CardStatus>('all');
+  const [toolFilter, setToolFilter] = useState<'all' | AgentSourceTool>('all');
+  const [hostFilter, setHostFilter] = useState<string>('all');
   const [flashMap, setFlashMap] = useState<Record<string, 'ignite' | 'settle'>>({});
 
   const cardElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -241,6 +268,8 @@ export function QueueBoardScreen({
     [snapshot.cards]
   );
 
+  const hosts = useMemo(() => snapshot.hosts ?? [], [snapshot.hosts]);
+
   const queueView = useMemo(
     () =>
       computeQueueColumnsView(snapshot.cards, {
@@ -248,8 +277,10 @@ export function QueueBoardScreen({
         projectFilter,
         agentFilter,
         statusFilter,
+        toolFilter,
+        hostFilter,
       }),
-    [snapshot.cards, projectFilter, agentFilter, statusFilter, searchQuery]
+    [snapshot.cards, projectFilter, agentFilter, statusFilter, toolFilter, hostFilter, searchQuery]
   );
 
   const hasActiveFilters = queueView.hasActiveFilters;
@@ -264,6 +295,8 @@ export function QueueBoardScreen({
     setProjectFilter('all');
     setAgentFilter('all');
     setStatusFilter('all');
+    setToolFilter('all');
+    setHostFilter('all');
   };
 
   // Spring FLIP animation when cards glide across columns or reorder
@@ -377,7 +410,7 @@ export function QueueBoardScreen({
         </div>
 
         {/* Filter Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div className="relative">
             <Search
               className="h-4 w-4 text-slate-500 dark:text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none"
@@ -433,6 +466,34 @@ export function QueueBoardScreen({
             <option value="parked">{t.columnParked}</option>
             <option value="done">{t.columnDoneToday}</option>
           </select>
+
+          <select
+            value={toolFilter}
+            onChange={(e) => setToolFilter(e.target.value as 'all' | AgentSourceTool)}
+            aria-label={t.filterToolLabel}
+            className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
+          >
+            <option value="all">{t.filterAllTools}</option>
+            {SOURCE_TOOL_IDS.map((tool) => (
+              <option key={tool} value={tool}>
+                {getSourceToolLabel(tool, locale)}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={hostFilter}
+            onChange={(e) => setHostFilter(e.target.value)}
+            aria-label={t.filterHostLabel}
+            className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
+          >
+            <option value="all">{t.filterAllHosts}</option>
+            {hosts.map((host) => (
+              <option key={host.id} value={host.id}>
+                {host.name}
+              </option>
+            ))}
+          </select>
         </div>
       </GlassCard>
 
@@ -486,6 +547,8 @@ export function QueueBoardScreen({
                     <QueueCardButton
                       key={card.id}
                       card={card}
+                      snapshot={snapshot}
+                      locale={locale}
                       stale={isStale}
                       animationsPaused={animationsPaused}
                       reducedMotion={reducedMotion}

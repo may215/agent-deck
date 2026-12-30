@@ -545,6 +545,107 @@ export interface TranslationDict {
   msgEventMismatch: string;
   msgEventQuota: string;
   msgEventDone: string;
+  navControl: string;
+  filterAllTools: string;
+  filterToolLabel: string;
+  filterAllHosts: string;
+  filterHostLabel: string;
+  multiToolOverviewTitle: string;
+  multiHostOverviewTitle: string;
+  staleHostAlertTitle: string;
+  staleHostAlertDesc: string;
+  hostTransportLocal: string;
+  hostTransportTailscale: string;
+  hostTransportPush: string;
+  hostHeartbeatLabel: string;
+  securityPostureLabel: string;
+  securityPostureLocalOnly: string;
+  opencodeDbLabel: string;
+  opencodeServeLabel: string;
+  historyStoreLabel: string;
+  controlModeArmedBadge: string;
+  controlArmTitle: string;
+  controlArmDesc: string;
+  controlArmBtn: string;
+  controlDisarmBtn: string;
+  controlActionKillSwitch: string;
+  controlActionPauseQueue: string;
+  controlActionResumeQueue: string;
+  controlActionApprovePerm: string;
+  controlActionDenyPerm: string;
+  controlActionStopCard: string;
+  controlActionSteerCard: string;
+  controlConfirmTitle: string;
+  controlConfirmDesc: string;
+  controlConfirmReasonLabel: string;
+  controlConfirmReasonPlaceholder: string;
+  controlConfirmSteerLabel: string;
+  controlConfirmSteerPlaceholder: string;
+  controlConfirmSubmitBtn: string;
+  controlConfirmCancelBtn: string;
+  controlAuditLogTitle: string;
+  controlAuditEmpty: string;
+  controlAuditColTime: string;
+  controlAuditColAction: string;
+  controlAuditColTarget: string;
+  controlAuditColTransition: string;
+  controlAuditColReason: string;
+  controlConfirmedToast: string;
+  controlQueuePausedBanner: string;
+  mcpInspectorTitle: string;
+  mcpInspectorDesc: string;
+  mcpQueryPlaceholder: string;
+  mcpAskBtn: string;
+  mcpAiToggleLabel: string;
+  mcpAiOffNote: string;
+  // Delta 1–10 Polish & Features
+  cmdPaletteOpenBtn: string;
+  cmdPaletteTitle: string;
+  cmdPalettePlaceholder: string;
+  cmdPaletteNoResults: string;
+  cmdPaletteGroupNav: string;
+  cmdPaletteGroupCards: string;
+  cmdPaletteGroupSessions: string;
+  cmdPaletteGroupActions: string;
+  cmdPaletteHint: string;
+  providerQuotasTitle: string;
+  providerQuotasEmpty: string;
+  quotaHoursToEmpty: string;
+  quotaManualLimitsTitle: string;
+  quotaManualFiveHourLabel: string;
+  quotaManualWeeklyLabel: string;
+  quotaKillSwitchReadOnlyHint: string;
+  sessionContextPartsTitle: string;
+  sessionContextHistory: string;
+  sessionContextFiles: string;
+  sessionContextTools: string;
+  sessionContextSystem: string;
+  sessionContextTopFiles: string;
+  sessionCompactionPred: string;
+  cardChangesTitle: string;
+  cardChangesReadOnlyBadge: string;
+  cardChangesBranch: string;
+  cardChangesFiles: string;
+  cardChangesCommits: string;
+  cardChangesChecks: string;
+  overnightReportTitle: string;
+  overnightSnapshotsCount: string;
+  overnightTopSession: string;
+  snapshotScrubberTitle: string;
+  historyRetentionDaysLabel: string;
+  historyExportJsonBtn: string;
+  historyCompareDeltaBaseline: string;
+  configLastCheckedLabel: string;
+  messagingMatrixTitle: string;
+  controlUndoBanner: string;
+  controlUndoBtn: string;
+  controlUndoneToast: string;
+  costForecastTitle: string;
+  costProjected7d: string;
+  costProjected30d: string;
+  costDailyAvg: string;
+  anomaliesTitle: string;
+  anomaliesNone: string;
 }
 
 export const TRANSLATIONS: Record<Locale, TranslationDict> = {
@@ -821,7 +922,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     pwaIosGuideBody: '1. הקש על כפתור השיתוף (Share) בסרגל Safari. 2. גלול ובחר "הוסף למסך הבית" (Add to Home Screen).',
     pwaOfflineNotice: 'מצב לא מקוון — מציג משאבים מקומיים שמורים',
     settingsSavedLocalNote: 'ההעדפות נשמרות מקומית בדפדפן ומוחלות מיידית ללא טעינה מחדש.',
-    settingsLanguageDesc: 'תמיכה מלאה בעברית RTL (ברירת מחדל) ובאנגלית LTR עם התאמת מספרים ותאריכים.',
+    settingsLanguageDesc: 'תמיכה מלאה באנגלית LTR (ברירת מחדל) ובעברית RTL עם התאמת מספרים ותאריכים.',
     settingsDateNumberPreviewLabel: 'תצוגת מקומיות',
     settingsColorsTitle: 'ניהול צבעים ופלטות Liquid Glass',
     settingsPalettePresetLabel: 'ערכת צבעים מוכנה',
@@ -1093,6 +1194,106 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     msgEventMismatch: 'סתירת אימות',
     msgEventQuota: 'סף מכסה',
     msgEventDone: 'השלמת כרטיס',
+    navControl: 'בקרה ו-MCP (v2)',
+    filterAllTools: 'כל הכלים',
+    filterToolLabel: 'כלי / מתאם',
+    filterAllHosts: 'כל המארחים',
+    filterHostLabel: 'מארח',
+    multiToolOverviewTitle: 'מתאמים וכלי סוכנים פעילים',
+    multiHostOverviewTitle: 'מארחים ושרתים מרוחקים (Localhost / Tailscale)',
+    staleHostAlertTitle: 'מארח מרוחק לא עדכני',
+    staleHostAlertDesc: 'אחד מהמארחים המרוחקים לא שלח פעימת לב בטווח המותר.',
+    hostTransportLocal: 'Localhost',
+    hostTransportTailscale: 'Tailscale',
+    hostTransportPush: 'Signed Push',
+    hostHeartbeatLabel: 'פעימה אחרונה',
+    securityPostureLabel: 'פרופיל אבטחה',
+    securityPostureLocalOnly: 'Localhost / Tailscale בלבד · ללא פורט ציבורי · מיסוך סודות',
+    opencodeDbLabel: 'opencode.db (קריאה בלבד)',
+    opencodeServeLabel: 'OpenCode Serve',
+    historyStoreLabel: 'מאגר היסטוריה מקומי',
+    controlModeArmedBadge: 'בקרת v2 חמושה (אישור + ביקורת)',
+    controlArmTitle: 'שער בקרה v2 — מאושר ומתועד ביומן ביקורת',
+    controlArmDesc: 'בברירת מחדל לוח הבקרה הוא לקריאה בלבד (v1). הפעלת מצב v2 מחייבת אישור מפורש וסיבה לכל פעולה, וכותבת כל שינוי ליומן הביקורת.',
+    controlArmBtn: 'חמש בקרת v2 (דמו מאושר)',
+    controlDisarmBtn: 'נעל חזרה לקריאה בלבד (v1)',
+    controlActionKillSwitch: 'מתג עצירה (STOP)',
+    controlActionPauseQueue: 'השהה תור משימות',
+    controlActionResumeQueue: 'חדש תור משימות',
+    controlActionApprovePerm: 'אשר הרשאה / החלטה',
+    controlActionDenyPerm: 'דחה הרשאה',
+    controlActionStopCard: 'עצור כרטיס והעבר לחניה',
+    controlActionSteerCard: 'כוון כרטיס (Steer)',
+    controlConfirmTitle: 'אישור פעולת בקרה v2',
+    controlConfirmDesc: 'פעולה זו תשנה את מצב העבודה בדמו ותתועד מיידית ביומן הביקורת.',
+    controlConfirmReasonLabel: 'סיבת הפעולה (נרשם ביומן הביקורת)',
+    controlConfirmReasonPlaceholder: 'לדוגמה: אושר לאחר בדיקת צילומי RTL',
+    controlConfirmSteerLabel: 'הנחיית הכוונה לכרטיס (Steer prompt)',
+    controlConfirmSteerPlaceholder: 'הנחיה קצרה לסוכן הפעיל...',
+    controlConfirmSubmitBtn: 'אשר ובצע פעולה',
+    controlConfirmCancelBtn: 'ביטול',
+    controlAuditLogTitle: 'יומן ביקורת פעולות v2 (אחרונים תחילה)',
+    controlAuditEmpty: 'טרם בוצעו פעולות בקרה v2. כל פעולה מאושרת תתועד כאן עם מצב קודם, מצב חדש וסיבה.',
+    controlAuditColTime: 'זמן',
+    controlAuditColAction: 'פעולה',
+    controlAuditColTarget: 'יעד',
+    controlAuditColTransition: 'מעבר מצב',
+    controlAuditColReason: 'סיבה',
+    controlConfirmedToast: 'פעולת v2 בוצעה באישור ותועדה ביומן הביקורת',
+    controlQueuePausedBanner: 'תור המשימות מושהה ע״י מפעיל (בקרת v2 מאושרת)',
+    mcpInspectorTitle: 'שרת MCP — תשאול מצב הלוח (Read-only)',
+    mcpInspectorDesc: 'שאל על סוכנים, מכסות, מארחים, שימוש או יומן ביקורת ללא קריאות AI חיצוניות.',
+    mcpQueryPlaceholder: 'לדוגמה: agents, tokens/quota, hosts, audit...',
+    mcpAskBtn: 'שאל את הלוח (MCP)',
+    mcpAiToggleLabel: 'ניתוח AI אופציונלי (כבוי כברירת מחדל)',
+    mcpAiOffNote: 'ברירת מחדל כבויה — תשובות דטרמיניסטיות מתמונת המצב.',
+    cmdPaletteOpenBtn: 'חיפוש מהיר (⌘K)',
+    cmdPaletteTitle: 'לוח פקודות מהיר',
+    cmdPalettePlaceholder: 'קפוץ למסך, כרטיס, סשן או פעולה...',
+    cmdPaletteNoResults: 'לא נמצאו תוצאות תואמות',
+    cmdPaletteGroupNav: 'מסכים',
+    cmdPaletteGroupCards: 'כרטיסים בתור',
+    cmdPaletteGroupSessions: 'סשנים פעילים',
+    cmdPaletteGroupActions: 'פעולות מהירות',
+    cmdPaletteHint: '↑↓ ניווט · Enter פתיחה · Esc סגירה',
+    providerQuotasTitle: 'מכסות לפי ספק ומודל (5 שעות / שבועי)',
+    providerQuotasEmpty: 'אין נתוני מכסות ספקים זמינים בתמונת המצב.',
+    quotaHoursToEmpty: 'זמן משוער לריקון',
+    quotaManualLimitsTitle: 'גבולות מכסה ידניים (כאשר לספק אין API)',
+    quotaManualFiveHourLabel: 'מגבלת 5 שעות ידנית (טוקנים)',
+    quotaManualWeeklyLabel: 'מגבלה שבועית ידנית (טוקנים)',
+    quotaKillSwitchReadOnlyHint: 'מתג STOP נעול במצב קריאה בלבד v1 — חמש בקרת v2 להפעלה',
+    sessionContextPartsTitle: 'הרכב חלון הקשר (סשן)',
+    sessionContextHistory: 'היסטוריה',
+    sessionContextFiles: 'קבצים',
+    sessionContextTools: 'כלים',
+    sessionContextSystem: 'מערכת',
+    sessionContextTopFiles: 'קבצים כבדים בהקשר',
+    sessionCompactionPred: 'תחזית דחיסה (Compaction)',
+    cardChangesTitle: 'שינויי קוד, קומיטים ו-PR (קריאה בלבד)',
+    cardChangesReadOnlyBadge: 'git read-only מאומת',
+    cardChangesBranch: 'ענף',
+    cardChangesFiles: 'קבצים ששונו',
+    cardChangesCommits: 'קומיטים',
+    cardChangesChecks: 'בדיקות CI',
+    overnightReportTitle: 'דוח לילה וסיכום תמונות מצב',
+    overnightSnapshotsCount: 'דגימות שמורות',
+    overnightTopSession: 'סשן מוביל בצריכה',
+    snapshotScrubberTitle: 'ציר זמן תמונות מצב שמורות',
+    historyRetentionDaysLabel: 'שמירת היסטוריה (ימים)',
+    historyExportJsonBtn: 'ייצוא היסטוריה JSON',
+    historyCompareDeltaBaseline: 'בסיס להשוואה',
+    configLastCheckedLabel: 'בדיקה אחרונה',
+    messagingMatrixTitle: 'מטריצת ניתוב אירועים חיה',
+    controlUndoBanner: 'ניתן לבטל את הפעולה האחרונה בתוך חלון הביטול',
+    controlUndoBtn: 'בטל פעולה (Undo)',
+    controlUndoneToast: 'פעולת v2 בוטלה בהצלחה ונרשמה ביומן הביקורת',
+    costForecastTitle: 'תחזית עלויות ואנומליות',
+    costProjected7d: 'תחזית 7 ימים',
+    costProjected30d: 'תחזית 30 יום',
+    costDailyAvg: 'ממוצע יומי',
+    anomaliesTitle: 'אנומליות שזוהו',
+    anomaliesNone: 'לא זוהו חריגות עלות או צריכה',
   },
   en: {
     appName: 'Agent Deck for OpenCode',
@@ -1367,7 +1568,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     pwaIosGuideBody: '1. Tap the Share button in Safari toolbar. 2. Scroll down and tap "Add to Home Screen".',
     pwaOfflineNotice: 'Offline mode — showing cached local assets',
     settingsSavedLocalNote: 'Preferences persist locally in browser storage and apply immediately without reloading.',
-    settingsLanguageDesc: 'Full Hebrew RTL (default) and English LTR mirror with localized dates and numbers.',
+    settingsLanguageDesc: 'Full English LTR (default) and Hebrew RTL mirror with localized dates and numbers.',
     settingsDateNumberPreviewLabel: 'Locale sample',
     settingsColorsTitle: 'Color Management & Liquid Glass Palettes',
     settingsPalettePresetLabel: 'Palette preset',
@@ -1639,5 +1840,105 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     msgEventMismatch: 'Mismatch',
     msgEventQuota: 'Quota threshold',
     msgEventDone: 'Card done',
+    navControl: 'Control & MCP (v2)',
+    filterAllTools: 'All tools',
+    filterToolLabel: 'Tool / adapter',
+    filterAllHosts: 'All hosts',
+    filterHostLabel: 'Host',
+    multiToolOverviewTitle: 'Multi-Tool Agent Adapters',
+    multiHostOverviewTitle: 'Hosts & Remote Servers (Localhost / Tailscale)',
+    staleHostAlertTitle: 'Stale remote host',
+    staleHostAlertDesc: 'One or more remote hosts exceeded heartbeat threshold.',
+    hostTransportLocal: 'Localhost',
+    hostTransportTailscale: 'Tailscale',
+    hostTransportPush: 'Signed Push',
+    hostHeartbeatLabel: 'Last heartbeat',
+    securityPostureLabel: 'Security posture',
+    securityPostureLocalOnly: 'Localhost / Tailscale only · no public port · secret redaction active',
+    opencodeDbLabel: 'opencode.db (query-only)',
+    opencodeServeLabel: 'OpenCode Serve',
+    historyStoreLabel: 'Local history store',
+    controlModeArmedBadge: 'v2 Control Armed (Confirmed + Audited)',
+    controlArmTitle: 'v2 Control Gate — Confirmation & Audit Required',
+    controlArmDesc: 'Agent Deck defaults to Read-only v1. Arming v2 unlocks permission approval/denial, stop/steer, kill switch, and queue pause/resume — each gated by an explicit confirmation modal and logged to the audit trail.',
+    controlArmBtn: 'Arm v2 Control (Demo)',
+    controlDisarmBtn: 'Lock back to Read-only v1',
+    controlActionKillSwitch: 'Toggle STOP Kill Switch',
+    controlActionPauseQueue: 'Pause Queue Dispatch',
+    controlActionResumeQueue: 'Resume Queue Dispatch',
+    controlActionApprovePerm: 'Approve Permission / Decision',
+    controlActionDenyPerm: 'Deny Permission',
+    controlActionStopCard: 'Stop Card -> Park',
+    controlActionSteerCard: 'Steer Card',
+    controlConfirmTitle: 'Confirm v2 Control Action',
+    controlConfirmDesc: 'This confirmed action updates Demo state immediately and appends an immutable audit entry.',
+    controlConfirmReasonLabel: 'Audit reason (recorded permanently)',
+    controlConfirmReasonPlaceholder: 'e.g. Approved after reviewing RTL layout screenshots',
+    controlConfirmSteerLabel: 'Steer guidance for worker agent',
+    controlConfirmSteerPlaceholder: 'Short instruction to steer the running worker...',
+    controlConfirmSubmitBtn: 'Confirm & Execute',
+    controlConfirmCancelBtn: 'Cancel',
+    controlAuditLogTitle: 'v2 Control Audit Trail (Newest First)',
+    controlAuditEmpty: 'No v2 control actions executed yet. Every confirmed action logs actor, timestamp, state transition, and reason here.',
+    controlAuditColTime: 'Time',
+    controlAuditColAction: 'Action',
+    controlAuditColTarget: 'Target',
+    controlAuditColTransition: 'Transition',
+    controlAuditColReason: 'Reason',
+    controlConfirmedToast: 'v2 action confirmed and recorded in audit trail',
+    controlQueuePausedBanner: 'Queue dispatch paused by operator (confirmed v2 control)',
+    mcpInspectorTitle: 'MCP Server — Ask the Deck (Read-Only)',
+    mcpInspectorDesc: 'Query live agents, token/quota usage, remote hosts, or audit trail deterministically without AI calls.',
+    mcpQueryPlaceholder: 'Ask about agents, tokens/quota, hosts, or audit...',
+    mcpAskBtn: 'Ask Deck (MCP)',
+    mcpAiToggleLabel: 'Optional AI Analyze (OFF by default)',
+    mcpAiOffNote: 'Off by default — responses use deterministic snapshot telemetry only.',
+    cmdPaletteOpenBtn: 'Command (⌘K)',
+    cmdPaletteTitle: 'Command Palette',
+    cmdPalettePlaceholder: 'Jump to screen, card, session, or action...',
+    cmdPaletteNoResults: 'No matching commands found',
+    cmdPaletteGroupNav: 'Screens',
+    cmdPaletteGroupCards: 'Queue Cards',
+    cmdPaletteGroupSessions: 'Active Sessions',
+    cmdPaletteGroupActions: 'Quick Actions',
+    cmdPaletteHint: '↑↓ navigate · Enter select · Esc close',
+    providerQuotasTitle: 'Per-Provider & Model Quotas (5h / Weekly)',
+    providerQuotasEmpty: 'No provider quota records available in snapshot.',
+    quotaHoursToEmpty: 'Est. time to empty',
+    quotaManualLimitsTitle: 'Manual Quota Limits (fallback when provider API unavailable)',
+    quotaManualFiveHourLabel: 'Manual 5h limit (tokens)',
+    quotaManualWeeklyLabel: 'Manual weekly limit (tokens)',
+    quotaKillSwitchReadOnlyHint: 'STOP kill switch is locked in Read-only v1 — arm v2 Control to operate',
+    sessionContextPartsTitle: 'Session Context Composition',
+    sessionContextHistory: 'History',
+    sessionContextFiles: 'Files',
+    sessionContextTools: 'Tools',
+    sessionContextSystem: 'System',
+    sessionContextTopFiles: 'Top Context Files',
+    sessionCompactionPred: 'Compaction Forecast',
+    cardChangesTitle: 'Code Changes, Commits & PR (Read-Only)',
+    cardChangesReadOnlyBadge: 'git read-only verified',
+    cardChangesBranch: 'Branch',
+    cardChangesFiles: 'Files changed',
+    cardChangesCommits: 'Commits',
+    cardChangesChecks: 'CI Checks',
+    overnightReportTitle: 'Overnight Report & Snapshot Store',
+    overnightSnapshotsCount: 'Stored snapshots',
+    overnightTopSession: 'Top token session',
+    snapshotScrubberTitle: 'Stored Snapshot Timeline Scrubber',
+    historyRetentionDaysLabel: 'History retention (days)',
+    historyExportJsonBtn: 'Export History JSON',
+    historyCompareDeltaBaseline: 'Baseline',
+    configLastCheckedLabel: 'Last checked',
+    messagingMatrixTitle: 'Live Event Routing Matrix',
+    controlUndoBanner: 'Last confirmed v2 action can be undone within the undo window',
+    controlUndoBtn: 'Undo Action',
+    controlUndoneToast: 'v2 control action reverted and recorded in audit trail',
+    costForecastTitle: 'Cost Forecast & Anomaly Alerts',
+    costProjected7d: '7d forecast',
+    costProjected30d: '30d forecast',
+    costDailyAvg: 'Daily average',
+    anomaliesTitle: 'Detected Anomalies',
+    anomaliesNone: 'No cost or usage anomalies detected',
   },
 };

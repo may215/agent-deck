@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '2.1.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -14,13 +14,31 @@ export interface VersionReleaseNote {
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
   {
+    version: '2.1.0',
+    stage: 7,
+    date: '2026-12-30',
+    summaryEn:
+      'Delta Plan Complete (`v2.1.0`, Deltas 1–10): Added per-provider/model 5h & weekly quota gauges with burn-down forecast, once-per-crossing `70/85/95%` alerts, manual quota limit overrides, and honest disabled Read-Only kill switch; per-session stacked Context Composition (`history`/`files`/`tools`/`system`) with `>=80%` amber & compaction prediction in `SessionDetailDrawer`; read-only git Changes, Commits, CI Checks & PR summary with secret path redaction in `CardDetailDrawer`; Overnight Report, stored snapshot timeline scrubber, retention days + purge, 3-session compare deltas & JSON history export; safe Config Health probes (`health.checks[]` + `lastCheckedAt`); fictional Claude Code / Codex / `queue.json` adapter fixtures & normalizers; two-host Tailscale/token-verified merge; Messaging Routing Matrix with dedupe, overnight quiet-hours wrap & zero-secret payload guard; 15-second reversible Control Plane Undo Window; `⌘K` Keyboard Command Palette, Cost Forecast & Anomaly Alerts, and `docs/ADAPTER_SDK.md` + `docs/LAUNCH_PACK.md`.',
+    summaryHe:
+      'השלמת תוכנית הדלתא (`v2.1.0`, דלתאות 1–10): נוספו מדי מכסה ל־5 שעות ולשבוע לכל ספק/מודל עם תחזית שחיקה, התרעות חד־פעמיות בחציית `70/85/95%`, עקיפת מכסות ידנית בהגדרות ומתג STOP מושבת בכנות במצב קריאה בלבד; פירוט הרכב הקשר לסשן (`היסטוריה/קבצים/כלים/מערכת`) עם התרעת `80%+` וחיזוי דחיסה במגירת סשן; סיכום שינויי Git בקריאה בלבד, קומיטים, בדיקות CI ו־PR עם הסתרת נתיבי סודות במגירת כרטיס; דוח לילה, ציר זמן של תמונות מצב שמורות, הגדרת שמירת היסטוריה, פערי השוואה בין 3 סשנים וייצוא JSON; בדיקות בריאות תצורה חסינות קריסה (`health.checks[]` + זמן בדיקה אחרון); מתאמי דוגמה ל־Claude Code / Codex / `queue.json`; מיזוג שני מארחים מאומת אסימון ו־Tailscale; מטריצת ניתוב הודעות עם מניעת כפילויות, שעות שקט חוצות חצות וללא דליפת סודות; חלון ביטול של 15 שניות במישור הבקרה v2; לוח פקודות מקלדת `⌘K`, תחזית עלות ואנומליות, ומסמכי `docs/ADAPTER_SDK.md` ו־`docs/LAUNCH_PACK.md`.',
+  },
+  {
+    version: '2.0.0',
+    stage: 7,
+    date: '2026-12-30',
+    summaryEn:
+      'Forward Plan Stages B–F (`v2.0.0`): Added Collector & Security Depth strip (`opencode.db` query-only, `opencode serve`, local SQLite history store, localhost/Tailscale endpoint verification & secret redaction), Multi-Tool Agent Adapters (`OpenCode`, `Claude Code`, `Codex`, `queue.json` schema validation + Queue/Sessions tool filters), Remote Hosts & Stale-Host Alerting (`Localhost`, `Tailscale`, `Signed Push` badges + host filters), Guarded `v2` Control Plane & Audit Trail (`ControlMcpScreen` + `ControlConfirmModal` + `CardDetailDrawer` v2 actions gated by explicit Arm toggle + modal confirmation + required audit reason while keeping Read-Only `v1` default), Read-Only MCP "Ask the Deck" inspector (`aiAnalyze` OFF by default), and `docs/ROADMAP.md` + `docs/ADAPTERS.md`.',
+    summaryHe:
+      'תוכנית ההמשך שלבים B–F (`v2.0.0`): נוספו פס עומק מאסף ואבטחה (`opencode.db` בקריאה בלבד, `opencode serve`, מאגר היסטוריה SQLite, אימות כתובות localhost/Tailscale ומיסוך סודות), מתאמי כלים מרובים (`OpenCode`, `Claude Code`, `Codex`, `queue.json` כולל סינון בלוח התור ובסשנים), ניטור מארחים מרוחקים והתרעת מארח מיושן (`Localhost`, `Tailscale`, `Signed Push`), מישור בקרה `v2` מוגן (דרוש חימוש מפורש + חלון אישור + נימוק חובה ביומן ביקורת בלתי ניתן לשינוי תוך שמירה על קריאה בלבד כברירת מחדל), מפקח MCP "שאל את הדק" (ניתוח AI כבוי כברירת מחדל), ומסמכי `docs/ROADMAP.md` ו־`docs/ADAPTERS.md`.',
+  },
+  {
     version: '1.1.0',
     stage: 7,
     date: '2026-12-30',
     summaryEn:
-      'Stage 7 (Final UI Release v1.1.0) + Bug & Localization Fixes: Eliminated duplicate Simulate-live label in English top bar, fixed reset-all-settings toast to display in the restored default Hebrew locale, and localized remaining UI literals. Added full Needs-Me Inbox (permission/question/error/stuck/queue-empty/STOP/mismatch/quota with local-only snooze/mark-seen, nav badge, honest desktop notification placeholder), full Metrics & Graphs screen (KPI sparklines, period compare, throughput/cycle/wait/rates/cost-per-verified/burn-down/compactions/agent mix, Liquid Area, Stacked Bars, Hour×Day Heatmap, Agent→Tool→Outcome Sankey, RTL chart mirroring, accessible data tables, CSV/JSON/PNG export, reconciled with Tokens/Reports), 5h & Weekly Quota gauges (70/85/95%), Loop Detection, Context Composition, Changes view (commits/diffs/PR/CI), Session History Replay + 3-session compare, Config Health diagnostics (Hooks/Settings/Skills/MCP/Model server), and Messaging Integrations in Settings (Slack/Discord/Telegram/Email/Webhook with masked secrets, routing, quiet-hours/Shabbat parity, dedupe/cooldown, and honest Demo test button).',
+      'Stage 7 (Final UI Release v1.1.0) + Bug & Localization Fixes: Eliminated duplicate Simulate-live label in English top bar, fixed reset-all-settings toast to display in the restored default English locale, and localized remaining UI literals. Added full Needs-Me Inbox (permission/question/error/stuck/queue-empty/STOP/mismatch/quota with local-only snooze/mark-seen, nav badge, honest desktop notification placeholder), full Metrics & Graphs screen (KPI sparklines, period compare, throughput/cycle/wait/rates/cost-per-verified/burn-down/compactions/agent mix, Liquid Area, Stacked Bars, Hour×Day Heatmap, Agent→Tool→Outcome Sankey, RTL chart mirroring, accessible data tables, CSV/JSON/PNG export, reconciled with Tokens/Reports), 5h & Weekly Quota gauges (70/85/95%), Loop Detection, Context Composition, Changes view (commits/diffs/PR/CI), Session History Replay + 3-session compare, Config Health diagnostics (Hooks/Settings/Skills/MCP/Model server), and Messaging Integrations in Settings (Slack/Discord/Telegram/Email/Webhook with masked secrets, routing, quiet-hours/Shabbat parity, dedupe/cooldown, and honest Demo test button).',
     summaryHe:
-      'שלב 7 (גרסה סופית v1.1.0) + תיקוני באגים ותרגום: הוסרה כפילות תווית הדמיה חיה בסרגל העליון באנגלית, תוקן טוסט האיפוס להצגת שפת ברירת המחדל המשוחזרת (עברית), והושלם תרגום כלל המחרוזות. נוספו: תיבת "דורש טיפול" (Needs-Me) עם סינון, השתקה/סימון כנקרא מקומיים, תגית מונה בתפריט ובדיקת הרשאת התראות דמו כנה; מסך מדדים וגרפים מלא (שטח נוזלי, עמודות נערמות, מפת חום שעה×יום, תרשים Sankey סוכן→כלי→תוצאה, ספארקליינים, השוואת תקופות, היפוך גרפים ב-RTL, טבלאות נגישות, ייצוא CSV/JSON/PNG וסנכרון מלא מול טוקנים ודוחות); מדי מכסה (5 שעות ושבועי 70/85/95%), זיהוי לולאות, הרכב הקשר ותצוגת שינויים (קומיטים/דיפים/PR/CI); שחזור ציר זמן והשוואת עד 3 סשנים + בריאות תצורה (Hooks/Settings/Skills/MCP/Model Server); ואינטגרציות הודעות בהגדרות (Slack/Discord/Telegram/Email/Webhook עם מיסוך סודות ושליחת בדיקת דמו כנה).',
+      'שלב 7 (גרסה סופית v1.1.0) + תיקוני באגים ותרגום: הוסרה כפילות תווית הדמיה חיה בסרגל העליון באנגלית, תוקן טוסט האיפוס להצגת שפת ברירת המחדל המשוחזרת, והושלם תרגום כלל המחרוזות. נוספו: תיבת "דורש טיפול" (Needs-Me) עם סינון, השתקה/סימון כנקרא מקומיים, תגית מונה בתפריט ובדיקת הרשאת התראות דמו כנה; מסך מדדים וגרפים מלא (שטח נוזלי, עמודות נערמות, מפת חום שעה×יום, תרשים Sankey סוכן→כלי→תוצאה, ספארקליינים, השוואת תקופות, היפוך גרפים ב-RTL, טבלאות נגישות, ייצוא CSV/JSON/PNG וסנכרון מלא מול טוקנים ודוחות); מדי מכסה (5 שעות ושבועי 70/85/95%), זיהוי לולאות, הרכב הקשר ותצוגת שינויים (קומיטים/דיפים/PR/CI); שחזור ציר זמן והשוואת עד 3 סשנים + בריאות תצורה (Hooks/Settings/Skills/MCP/Model Server); ואינטגרציות הודעות בהגדרות (Slack/Discord/Telegram/Email/Webhook עם מיסוך סודות ושליחת בדיקת דמו כנה).',
   },
   {
     version: '1.0.0',
