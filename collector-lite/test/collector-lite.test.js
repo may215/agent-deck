@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer as createNetServer } from 'node:net';
+import { request as httpRequest } from 'node:http';
 import {
   collectSnapshot,
   redact,
@@ -28,9 +29,11 @@ import {
   loadConfig,
   normalizeConfig,
   isAllowedBindHost,
+  isAllowedHostHeader,
   isLoopbackHost,
   isTailscaleHost,
   snapshotSignature,
+  MAX_SSE_CLIENTS,
   DEFAULT_HOST,
   DEFAULT_PORT,
   VERSION,
@@ -130,6 +133,18 @@ async function openSse(url, headers = {}) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function rawHttpRequest(port, { method = 'GET', path = '/', headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, method, path, headers }, (res) => {
+      let body = '';
+      res.on('data', (d) => { body += d.toString(); });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -921,6 +936,207 @@ test('server: new SSE client broadcasts changed snapshot to existing clients bef
   assert.equal(c1.events[1].event, 'snapshot');
   assert.equal(c1.events[1].data.queue.cards[0].title, 'two');
   assert.equal(calls, 2);
+});
+
+test('server: Host header validation rejects DNS-rebinding hosts with 403', async (t) => {
+  // Pure helper cases
+  assert.equal(isAllowedHostHeader('127.0.0.1:4312', '127.0.0.1'), true);
+  assert.equal(isAllowedHostHeader('127.0.0.1', '127.0.0.1'), true);
+  assert.equal(isAllowedHostHeader('localhost', '127.0.0.1'), true);
+  assert.equal(isAllowedHostHeader('LOCALHOST:4312', '127.0.0.1'), true);
+  assert.equal(isAllowedHostHeader('[::1]:4312', '127.0.0.1'), true);
+  assert.equal(isAllowedHostHeader('::1', '::1'), true);
+  assert.equal(isAllowedHostHeader('evil.com', '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader('127.0.0.1.evil.com', '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader('evil.com@127.0.0.1', '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader('localhost:abc', '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader('localhost:99999', '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader('', '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader(undefined, '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader(null, '127.0.0.1'), false);
+  // Spoofed Tailscale / MagicDNS hosts are rejected when bound to loopback
+  assert.equal(isAllowedHostHeader('100.64.5.6:4312', '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader('box.tailnet.ts.net:4312', '127.0.0.1'), false);
+  // Tailscale bind accepts its canonical IP and *.ts.net names (bracket-insensitive)
+  assert.equal(isAllowedHostHeader('100.64.5.6:4312', '100.64.5.6'), true);
+  assert.equal(isAllowedHostHeader('100.64.5.6', '100.64.5.6'), true);
+  assert.equal(isAllowedHostHeader('100.64.5.7:4312', '100.64.5.6'), false);
+  assert.equal(isAllowedHostHeader('[fd7a:115c:a1e0::2]:4312', 'fd7a:115c:a1e0::2'), true);
+  assert.equal(isAllowedHostHeader('fd7a:115c:a1e0::2', 'fd7a:115c:a1e0::2'), true);
+  assert.equal(isAllowedHostHeader('[fd7a:115c:a1e0::2]', '127.0.0.1'), false);
+  assert.equal(isAllowedHostHeader('box.tailnet.ts.net:4312', '100.64.5.6'), true);
+  assert.equal(isAllowedHostHeader('localhost:4312', '100.64.5.6'), true);
+  assert.equal(isAllowedHostHeader('notts.net', '100.64.5.6'), false);
+  assert.equal(isAllowedHostHeader('evil.com', '100.64.5.6'), false);
+
+  // HTTP enforcement on loopback bind
+  const dataDir = await tempDir(t);
+  const cfg = loadConfig({ AGENT_DECK_DATA_DIR: dataDir, AGENT_DECK_PORT: '0', AGENT_DECK_SHABBAT_GUARD: 'off' });
+  const collect = async () => ({ contractVersion: '1.0.0', sampledAt: FIXED_NOW.toISOString(), queue: { cards: [{ id: 'a', title: 'visible' }] } });
+  const app = createCollectorServer({ config: cfg.config, now: () => FIXED_NOW, collect });
+  t.after(() => app.close());
+  const { port } = await app.listen();
+
+  const evil = await rawHttpRequest(port, { path: '/api/snapshot', headers: { Host: 'evil.example' } });
+  assert.equal(evil.status, 403);
+  assert.deepEqual(JSON.parse(evil.body), { error: 'invalid host' });
+  assert.ok(!evil.body.includes('visible'));
+  assert.ok(!evil.body.includes('queue'));
+
+  const evilHealth = await rawHttpRequest(port, { path: '/health', headers: { Host: '127.0.0.1.evil.com' } });
+  assert.equal(evilHealth.status, 403);
+  assert.deepEqual(JSON.parse(evilHealth.body), { error: 'invalid host' });
+
+  const evilStream = await rawHttpRequest(port, { path: '/api/stream', headers: { Host: 'evil.example' } });
+  assert.equal(evilStream.status, 403);
+
+  const good = await fetch(`http://127.0.0.1:${port}/api/snapshot`);
+  assert.equal(good.status, 200);
+  const goodBody = await good.json();
+  assert.equal(goodBody.queue.cards[0].title, 'visible');
+});
+
+test('server: SSE client cap returns 503 and recovers after clients abort', async (t) => {
+  assert.equal(MAX_SSE_CLIENTS, 32);
+  const dataDir = await tempDir(t);
+  const cfg = loadConfig({
+    AGENT_DECK_DATA_DIR: dataDir,
+    AGENT_DECK_PORT: '0',
+    AGENT_DECK_POLL_MS: '600000',
+    AGENT_DECK_SHABBAT_GUARD: 'off',
+  });
+  let calls = 0;
+  const collect = async () => {
+    calls += 1;
+    return { contractVersion: '1.0.0', sampledAt: FIXED_NOW.toISOString(), queue: { cards: [] } };
+  };
+  const app = createCollectorServer({ config: cfg.config, now: () => FIXED_NOW, collect });
+  t.after(() => app.close());
+  const { port } = await app.listen();
+  const base = `http://127.0.0.1:${port}`;
+
+  const clients = [];
+  try {
+    for (let i = 0; i < MAX_SSE_CLIENTS; i += 1) {
+      const controller = new AbortController();
+      const res = await fetch(`${base}/api/stream`, { signal: controller.signal });
+      assert.equal(res.status, 200);
+      // Start consuming so the connection stays fully open
+      const reader = res.body.getReader();
+      const first = await reader.read();
+      assert.ok(first.value && first.value.length > 0);
+      clients.push({ controller, reader });
+    }
+    assert.equal(app.getState().sseClients, MAX_SSE_CLIENTS);
+    const callsBeforeCap = calls;
+    const capped = await fetch(`${base}/api/stream`);
+    assert.equal(capped.status, 503);
+    assert.deepEqual(await capped.json(), { error: 'too many streams' });
+    assert.equal(calls, callsBeforeCap, 'capped stream request must not collect');
+
+    for (const client of clients) {
+      client.controller.abort();
+      try {
+        await client.reader.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    // Wait for server close events to release slots
+    const deadline = Date.now() + 2000;
+    while (app.getState().sseClients > 0 && Date.now() < deadline) await sleep(10);
+    assert.equal(app.getState().sseClients, 0);
+
+    const after = await openSse(`${base}/api/stream`);
+    t.after(() => after.close());
+    assert.equal(after.res.status, 200);
+    assert.equal(await after.waitFor(({ events }) => events.length >= 1), true);
+    assert.equal(after.events[0].event, 'snapshot');
+  } finally {
+    for (const client of clients) {
+      try { client.controller.abort(); } catch { /* ignore */ }
+    }
+  }
+});
+
+test('server: concurrent collections are serialized (maxActive === 1) with sequential responses', async (t) => {
+  const dataDir = await tempDir(t);
+  const cfg = loadConfig({ AGENT_DECK_DATA_DIR: dataDir, AGENT_DECK_PORT: '0', AGENT_DECK_SHABBAT_GUARD: 'off' });
+  let active = 0;
+  let maxActive = 0;
+  let calls = 0;
+  const pending = [];
+  const collect = () => {
+    calls += 1;
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    const n = calls;
+    return new Promise((resolve) => {
+      pending.push(() => {
+        active -= 1;
+        resolve({
+          contractVersion: '1.0.0',
+          sampledAt: FIXED_NOW.toISOString(),
+          queue: { cards: [{ id: `card-${n}`, title: `snapshot ${n}` }] },
+        });
+      });
+    });
+  };
+  const app = createCollectorServer({ config: cfg.config, now: () => FIXED_NOW, collect });
+  t.after(() => app.close());
+  const { port } = await app.listen();
+  const base = `http://127.0.0.1:${port}`;
+
+  const p1 = fetch(`${base}/api/snapshot`);
+  const p2 = fetch(`${base}/api/snapshot`);
+  const deadline = Date.now() + 2000;
+  while (pending.length < 1 && Date.now() < deadline) await sleep(5);
+  assert.equal(pending.length, 1, 'second collect must not start concurrently');
+  assert.equal(calls, 1);
+  // Give the second request time to arrive and queue behind the first
+  await sleep(30);
+  assert.equal(pending.length, 1);
+  pending.shift()();
+  while (!(calls === 2 && pending.length === 1) && Date.now() < deadline) await sleep(5);
+  assert.equal(pending.length, 1, 'second collect starts only after first resolves');
+  assert.equal(calls, 2);
+  pending.shift()();
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  const b1 = await r1.json();
+  const b2 = await r2.json();
+  assert.equal(b1.queue.cards[0].title, 'snapshot 1');
+  assert.equal(b2.queue.cards[0].title, 'snapshot 2');
+  assert.equal(maxActive, 1);
+  assert.equal(calls, 2);
+  assert.equal(app.getState().lastSnapshot.queue.cards[0].title, 'snapshot 2');
+});
+
+test('server: HEAD /api/stream is 405 without collecting or registering a client; HEAD /health stays 200', async (t) => {
+  const dataDir = await tempDir(t);
+  const cfg = loadConfig({ AGENT_DECK_DATA_DIR: dataDir, AGENT_DECK_PORT: '0', AGENT_DECK_SHABBAT_GUARD: 'off' });
+  let calls = 0;
+  const collect = async () => {
+    calls += 1;
+    return { contractVersion: '1.0.0', sampledAt: FIXED_NOW.toISOString(), queue: { cards: [] } };
+  };
+  const app = createCollectorServer({ config: cfg.config, now: () => FIXED_NOW, collect });
+  t.after(() => app.close());
+  const { port } = await app.listen();
+
+  const headStream = await rawHttpRequest(port, { method: 'HEAD', path: '/api/stream' });
+  assert.equal(headStream.status, 405);
+  assert.equal(calls, 0);
+  assert.equal(app.getState().sseClients, 0);
+
+  const headHealth = await rawHttpRequest(port, { method: 'HEAD', path: '/health' });
+  assert.equal(headHealth.status, 200);
+
+  const headSnapshot = await rawHttpRequest(port, { method: 'HEAD', path: '/api/snapshot' });
+  assert.equal(headSnapshot.status, 200);
+  assert.equal(calls, 1);
 });
 
 test('server: token auth on /api/* including SSE, timing-safe, health/version open', async (t) => {

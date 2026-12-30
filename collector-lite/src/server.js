@@ -19,6 +19,9 @@ export const VERSION = COLLECTOR_LITE_VERSION;
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 4312;
 export const DEFAULT_POLL_MS = 5000;
+export const MAX_SSE_CLIENTS = 32;
+
+const TS_NET_HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.ts\.net$/;
 
 const HOST_NAME_RE = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/i;
 
@@ -48,6 +51,45 @@ export function isTailscaleHost(host) {
 
 export function isAllowedBindHost(host) {
   return isLoopbackHost(host) || isTailscaleHost(host);
+}
+
+function parseHostHeader(hostHeader) {
+  if (typeof hostHeader !== 'string') return null;
+  const raw = hostHeader.trim().toLowerCase();
+  if (!raw) return null;
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    if (end < 0) return null;
+    const host = raw.slice(1, end);
+    const rest = raw.slice(end + 1);
+    if (rest) {
+      if (!/^:\d{1,5}$/.test(rest)) return null;
+      const port = Number(rest.slice(1));
+      if (port > 65535) return null;
+    }
+    return host || null;
+  }
+  const colons = (raw.match(/:/g) || []).length;
+  if (colons === 1) {
+    const [host, portText] = raw.split(':');
+    if (!/^\d{1,5}$/.test(portText)) return null;
+    if (Number(portText) > 65535) return null;
+    return host || null;
+  }
+  if (colons > 1) return raw; // unbracketed IPv6 literal (no port)
+  return raw;
+}
+
+// DNS-rebinding protection: loopback names are always accepted; a Tailscale
+// bind additionally accepts its canonical Tailscale IP and *.ts.net names.
+export function isAllowedHostHeader(hostHeader, bindHost) {
+  const host = parseHostHeader(hostHeader);
+  if (!host) return false;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+  if (!isTailscaleHost(bindHost)) return false;
+  const bind = cleanHost(bindHost);
+  if (host === bind) return true;
+  return TS_NET_HOST_RE.test(host);
 }
 
 function parseInteger(value, fallback, min, max, error) {
@@ -215,6 +257,15 @@ export function createCollectorServer({ config, now, collect } = {}) {
   let timer = null;
   let closed = false;
   let ticking = false;
+  let collectQueue = Promise.resolve();
+
+  // All collection runs and post-collect state updates are serialized through
+  // one promise chain so lastSignature/lastSnapshot never interleave.
+  const enqueueCollect = (job) => {
+    const run = collectQueue.then(job, job);
+    collectQueue = run.then(() => {}, () => {});
+    return run;
+  };
 
   const currentGuard = () => evaluateGuard({
     now: nowFn(),
@@ -222,11 +273,31 @@ export function createCollectorServer({ config, now, collect } = {}) {
     holidays: cfg.holidays,
   });
 
+  const dropClient = (res) => {
+    sseClients.delete(res);
+    try {
+      if (typeof res.destroy === 'function') res.destroy();
+    } catch {
+      // ignore
+    }
+    try {
+      res.end();
+    } catch {
+      // ignore
+    }
+  };
+
   const writeClient = (res, chunk) => {
     try {
-      res.write(chunk);
+      const ok = res.write(chunk);
+      if (ok === false) {
+        dropClient(res);
+        return false;
+      }
+      return true;
     } catch {
-      sseClients.delete(res);
+      dropClient(res);
+      return false;
     }
   };
 
@@ -243,11 +314,13 @@ export function createCollectorServer({ config, now, collect } = {}) {
       sampledAt: current.toISOString(),
     });
     for (const res of [...sseClients]) {
-      writeClient(res, `event: paused\ndata: ${payload}\n\n`);
-      try {
-        res.end();
-      } catch {
-        // ignore
+      const kept = writeClient(res, `event: paused\ndata: ${payload}\n\n`);
+      if (kept && sseClients.has(res)) {
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
       }
       sseClients.delete(res);
     }
@@ -265,16 +338,18 @@ export function createCollectorServer({ config, now, collect } = {}) {
     if (sseClients.size === 0) return;
     ticking = true;
     try {
-      const snapshot = await collectFn();
-      lastCollectionAt = nowFn().toISOString();
-      const signature = snapshotSignature(snapshot);
-      if (signature !== lastSignature) {
-        lastSignature = signature;
-        lastSnapshot = snapshot;
-        broadcast(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
-      } else {
-        broadcast(': keepalive\n\n');
-      }
+      await enqueueCollect(async () => {
+        const snapshot = await collectFn();
+        lastCollectionAt = nowFn().toISOString();
+        const signature = snapshotSignature(snapshot);
+        if (signature !== lastSignature) {
+          lastSignature = signature;
+          lastSnapshot = snapshot;
+          broadcast(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+        } else {
+          broadcast(': keepalive\n\n');
+        }
+      });
     } catch {
       // never log paths/tokens; keep previous snapshot and heartbeat going
     } finally {
@@ -292,7 +367,17 @@ export function createCollectorServer({ config, now, collect } = {}) {
       pathname = '/';
     }
 
+    if (!isAllowedHostHeader(req.headers.host, cfg.host)) {
+      sendJson(res, 403, { error: 'invalid host' });
+      return;
+    }
+
     if (method !== 'GET' && method !== 'HEAD') {
+      sendJson(res, 405, { error: 'method not allowed' });
+      return;
+    }
+
+    if (pathname === '/api/stream' && method === 'HEAD') {
       sendJson(res, 405, { error: 'method not allowed' });
       return;
     }
@@ -333,50 +418,60 @@ export function createCollectorServer({ config, now, collect } = {}) {
       if (pathname === '/api/snapshot') {
         let snapshot;
         try {
-          snapshot = await collectFn();
+          snapshot = await enqueueCollect(async () => {
+            const collected = await collectFn();
+            lastCollectionAt = nowFn().toISOString();
+            const signature = snapshotSignature(collected);
+            if (signature !== lastSignature) {
+              lastSignature = signature;
+              lastSnapshot = collected;
+              broadcast(`event: snapshot\ndata: ${JSON.stringify(collected)}\n\n`);
+            } else {
+              lastSnapshot = collected;
+            }
+            return collected;
+          });
         } catch {
           sendJson(res, 500, { error: 'collection failed' });
           return;
-        }
-        lastCollectionAt = nowFn().toISOString();
-        const signature = snapshotSignature(snapshot);
-        if (signature !== lastSignature) {
-          lastSignature = signature;
-          lastSnapshot = snapshot;
-          broadcast(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
-        } else {
-          lastSnapshot = snapshot;
         }
         sendJson(res, 200, snapshot);
         return;
       }
 
       // /api/stream (SSE)
-      let snapshot;
+      if (sseClients.size >= MAX_SSE_CLIENTS) {
+        sendJson(res, 503, { error: 'too many streams' });
+        return;
+      }
+      let streamResult;
       try {
-        snapshot = await collectFn();
+        streamResult = await enqueueCollect(async () => {
+          const collected = await collectFn();
+          lastCollectionAt = nowFn().toISOString();
+          const collectedSignature = snapshotSignature(collected);
+          const payload = `event: snapshot\ndata: ${JSON.stringify(collected)}\n\n`;
+          // A newly connecting client refreshes the snapshot: if existing
+          // clients are connected and the snapshot changed since lastSignature,
+          // broadcast to them before adding this client so nobody misses it.
+          if (sseClients.size > 0 && collectedSignature !== lastSignature) {
+            broadcast(payload);
+          }
+          lastSignature = collectedSignature;
+          lastSnapshot = collected;
+          return { snapshot: collected, payload };
+        });
       } catch {
         sendJson(res, 500, { error: 'collection failed' });
         return;
       }
-      lastCollectionAt = nowFn().toISOString();
-      const streamSignature = snapshotSignature(snapshot);
-      const streamPayload = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
-      // A newly connecting client refreshes the snapshot: if existing clients
-      // are connected and the snapshot changed since lastSignature, broadcast
-      // to them before adding this client so nobody misses the change.
-      if (sseClients.size > 0 && streamSignature !== lastSignature) {
-        broadcast(streamPayload);
-      }
-      lastSignature = streamSignature;
-      lastSnapshot = snapshot;
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
       });
-      res.write(streamPayload);
+      res.write(streamResult.payload);
       sseClients.add(res);
       req.on('close', () => {
         sseClients.delete(res);
