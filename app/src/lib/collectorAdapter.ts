@@ -4,7 +4,11 @@ import type {
   CardFailure,
   DeckAlert,
   DeckCard,
+  FailureAuditSummary,
+  FailureClassification,
   FailureKind,
+  FailureTriageEvidence,
+  FailureTriageState,
   LaneId,
   LaneSummary,
   ModelSwitchEvent,
@@ -47,12 +51,75 @@ export function normalizeLane(value: unknown): LaneId | null {
   return isSafeLaneId(value) ? value : null;
 }
 
+const FAILURE_CLASSIFICATIONS: readonly FailureClassification[] = ['budget', 'transient', 'error', 'decision'];
+const FAILURE_TRIAGE_STATES: readonly FailureTriageState[] = ['retrying', 'requeued', 'split', 'parked'];
+
+function normalizeFailureClassification(value: unknown): FailureClassification | null {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return (FAILURE_CLASSIFICATIONS as readonly string[]).includes(v)
+    ? (v as FailureClassification)
+    : null;
+}
+
+function normalizeFailureTriageState(value: unknown): FailureTriageState | null {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return (FAILURE_TRIAGE_STATES as readonly string[]).includes(v)
+    ? (v as FailureTriageState)
+    : null;
+}
+
+function triageIntOrNull(value: unknown, min = 1): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const i = Math.floor(value);
+  return i >= min ? i : null;
+}
+
+function mapFailureEvidence(value: unknown): FailureTriageEvidence | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const errors = Array.isArray(raw.errors)
+    ? raw.errors
+        .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+        .slice(0, 5)
+    : [];
+  return {
+    classification: normalizeFailureClassification(raw.classification),
+    attempts: triageIntOrNull(raw.attempts),
+    maxAttempts: triageIntOrNull(raw.maxAttempts),
+    errors,
+    lastError: stringOrNull(raw.lastError),
+    lastState: stringOrNull(raw.lastState),
+    reason: stringOrNull(raw.reason),
+    auditRef: stringOrNull(raw.auditRef),
+    nextAttemptAt: stringOrNull(raw.nextAttemptAt),
+  };
+}
+
+function mapFailureAuditEvents(value: unknown): FailureAuditSummary | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const count = typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count >= 0
+    ? Math.floor(raw.count)
+    : 0;
+  return {
+    count,
+    lastEvent: stringOrNull(raw.lastEvent),
+    lastAt: stringOrNull(raw.lastAt),
+  };
+}
+
 function normalizeFailureKind(value: unknown): FailureKind | null {
   if (typeof value !== 'string') return null;
   const v = value.trim().toLowerCase();
-  if (v === 'failed' || v === 'budget' || v === 'error') return v;
+  if (v === 'failed' || v === 'budget' || v === 'error' || v === 'decision' || v === 'transient') {
+    return v;
+  }
   if (!v) return null;
   if (v.includes('budget') || v.includes('quota')) return 'budget';
+  if (v.includes('decision')) return 'decision';
+  if (v.includes('transient')) return 'transient';
   if (v.includes('error') || v.includes('crash')) return 'error';
   if (
     v.includes('fail') ||
@@ -86,6 +153,10 @@ function mapModelSwitches(value: unknown): ModelSwitchEvent[] | null {
   if (!Array.isArray(value)) return null;
   const state = getModelSwitchState({modelSwitches: value as ModelSwitchEvent[]});
   return state.status === 'known' ? state.switches : null;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
 }
 
 function mapCard(raw: Record<string, unknown>): DeckCard {
@@ -147,7 +218,7 @@ function mapFailure(raw: Record<string, unknown>): CardFailure | null {
   if (!kind) return null;
   const cardId = String(raw.cardId ?? raw.id ?? '');
   if (!cardId) return null;
-  return {
+  const failure: CardFailure = {
     id: String(raw.id ?? cardId),
     cardId,
     title: String(raw.title ?? cardId),
@@ -159,6 +230,43 @@ function mapFailure(raw: Record<string, unknown>): CardFailure | null {
     project: typeof raw.project === 'string' ? raw.project : null,
     reportFile: (raw.reportFile as string) ?? null,
   };
+  // Additive triage fields are attached only when the collector supplied any
+  // triage data, so legacy failures keep their exact original shape.
+  const classification = normalizeFailureClassification(raw.classification);
+  const resolution = normalizeFailureTriageState(raw.resolution);
+  const attempt = triageIntOrNull(raw.attempt);
+  const maxAttempts = triageIntOrNull(raw.maxAttempts);
+  const nextAttemptAt = stringOrNull(raw.nextAttemptAt);
+  const sourceCardId = stringOrNull(raw.sourceCardId);
+  const children = Array.isArray(raw.children)
+    ? raw.children
+        .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        .slice(0, 20)
+    : [];
+  const evidence = mapFailureEvidence(raw.evidence);
+  const auditEvents = mapFailureAuditEvents(raw.auditEvents);
+  const hasTriage =
+    classification !== null ||
+    resolution !== null ||
+    attempt !== null ||
+    maxAttempts !== null ||
+    nextAttemptAt !== null ||
+    sourceCardId !== null ||
+    children.length > 0 ||
+    evidence !== null ||
+    auditEvents !== null;
+  if (hasTriage) {
+    failure.classification = classification;
+    failure.resolution = resolution;
+    failure.attempt = attempt;
+    failure.maxAttempts = maxAttempts;
+    failure.nextAttemptAt = nextAttemptAt;
+    failure.sourceCardId = sourceCardId;
+    failure.children = children;
+    failure.evidence = evidence;
+    failure.auditEvents = auditEvents;
+  }
+  return failure;
 }
 
 function safeLaneKeys(

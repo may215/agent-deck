@@ -47,6 +47,19 @@ export interface TranslationDict {
   failureKindFailed: string;
   failureKindBudget: string;
   failureKindError: string;
+  failureKindDecision: string;
+  failureKindTransient: string;
+  failureTriageLabel: string;
+  failureTriageRetrying: string;
+  failureTriageRequeued: string;
+  failureTriageSplit: string;
+  failureTriageParked: string;
+  failureTriageAttempt: string;
+  failureTriageAttempts: string;
+  failureTriageNextAttempt: string;
+  failureTriageChildren: string;
+  failureTriageClassification: string;
+  failureTriageEvidence: string;
   failureReasonLabel: string;
   failureSourceReport: string;
   failureSourceOutbox: string;
@@ -721,6 +734,19 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     failureKindFailed: 'נכשל',
     failureKindBudget: 'נעצר תקציב',
     failureKindError: 'שגיאה',
+    failureKindDecision: 'דורש החלטה',
+    failureKindTransient: 'תקלה זמנית',
+    failureTriageLabel: 'מצב טיפול בכשל',
+    failureTriageRetrying: 'ניסיון חוזר',
+    failureTriageRequeued: 'הוחזר לתור',
+    failureTriageSplit: 'פוצל',
+    failureTriageParked: 'חונה — צריך אותי',
+    failureTriageAttempt: 'ניסיון',
+    failureTriageAttempts: 'ניסיונות',
+    failureTriageNextAttempt: 'ניסיון הבא',
+    failureTriageChildren: 'תתי-כרטיסים',
+    failureTriageClassification: 'סיווג',
+    failureTriageEvidence: 'ראיות',
     failureReasonLabel: 'סיבה',
     failureSourceReport: 'דוח',
     failureSourceOutbox: 'outbox',
@@ -1392,6 +1418,19 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     failureKindFailed: 'Failed',
     failureKindBudget: 'Budget stopped',
     failureKindError: 'Error',
+    failureKindDecision: 'Decision needed',
+    failureKindTransient: 'Transient failure',
+    failureTriageLabel: 'Failure triage state',
+    failureTriageRetrying: 'Retrying',
+    failureTriageRequeued: 'Requeued',
+    failureTriageSplit: 'Split',
+    failureTriageParked: 'Parked — needs me',
+    failureTriageAttempt: 'Attempt',
+    failureTriageAttempts: 'Attempts',
+    failureTriageNextAttempt: 'Next attempt',
+    failureTriageChildren: 'Children',
+    failureTriageClassification: 'Classification',
+    failureTriageEvidence: 'Evidence',
     failureReasonLabel: 'Reason',
     failureSourceReport: 'Report',
     failureSourceOutbox: 'outbox',

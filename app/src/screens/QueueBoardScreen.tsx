@@ -17,6 +17,7 @@ import type {
   CardFailure,
   CardStatus,
   DeckCard,
+  FailureTriageState,
   LaneId,
 } from '../types/snapshot.ts';
 import {formatInteger, formatMinutes, formatMissing} from '../lib/format.ts';
@@ -35,9 +36,12 @@ import {
 import {
   countTodayFailures,
   filterFailures,
+  getFailureClassificationTranslationKey,
   getFailureKindTranslationKey,
+  getFailureTriageState,
   isCardNeedsMe,
   isCardStuck,
+  shortFailureText,
 } from '../lib/failures.ts';
 import {
   GlassCard,
@@ -56,6 +60,100 @@ interface QueueBoardScreenProps {
   reducedQuality: boolean;
   onSelectCard: (card: DeckCard) => void;
   t: TranslationDict;
+}
+
+const FAILURE_TRIAGE_LABEL_KEYS: Record<
+  FailureTriageState,
+  | 'failureTriageRetrying'
+  | 'failureTriageRequeued'
+  | 'failureTriageSplit'
+  | 'failureTriageParked'
+> = {
+  retrying: 'failureTriageRetrying',
+  requeued: 'failureTriageRequeued',
+  split: 'failureTriageSplit',
+  parked: 'failureTriageParked',
+};
+
+const FAILURE_TRIAGE_TONE_CLASSES: Record<FailureTriageState, string> = {
+  retrying:
+    'bg-indigo-500/15 border-indigo-500/40 text-indigo-950 dark:text-indigo-100',
+  requeued:
+    'bg-cyan-500/15 border-cyan-500/40 text-cyan-950 dark:text-cyan-100',
+  split: 'bg-cyan-500/15 border-cyan-500/40 text-cyan-950 dark:text-cyan-100',
+  parked: 'bg-amber-500/15 border-amber-500/40 text-amber-950 dark:text-amber-100',
+};
+
+export interface FailureTriageBadgeProps {
+  failure: CardFailure;
+  t: TranslationDict;
+}
+
+// Triage state badge for a failure entry. Legacy failures (no resolution) render
+// nothing at all. Meaning is carried by the visible text label + aria-label,
+// never by color alone.
+export function FailureTriageBadge({failure, t}: FailureTriageBadgeProps) {
+  const state = getFailureTriageState(failure);
+  if (!state) return null;
+  const label = t[FAILURE_TRIAGE_LABEL_KEYS[state]];
+  const detailParts: string[] = [];
+  if (state === 'retrying') {
+    const attempt = failure.attempt ?? failure.evidence?.attempts ?? null;
+    const maxAttempts = failure.maxAttempts ?? failure.evidence?.maxAttempts ?? null;
+    if (attempt !== null && attempt !== undefined) {
+      detailParts.push(
+        maxAttempts !== null && maxAttempts !== undefined
+          ? `${t.failureTriageAttempt} ${attempt}/${maxAttempts}`
+          : `${t.failureTriageAttempt} ${attempt}`
+      );
+    }
+    if (failure.nextAttemptAt) {
+      detailParts.push(
+        `${t.failureTriageNextAttempt}: ${failure.nextAttemptAt.slice(0, 16).replace('T', ' ')}`
+      );
+    }
+  } else if (state === 'requeued' || state === 'split') {
+    detailParts.push(`${t.failureTriageChildren}: ${failure.children?.length ?? 0}`);
+  } else if (state === 'parked') {
+    const cls = failure.classification ?? failure.evidence?.classification ?? null;
+    const clsKey = getFailureClassificationTranslationKey(cls);
+    if (clsKey) {
+      detailParts.push(`${t.failureTriageClassification}: ${t[clsKey]}`);
+    }
+    const attempts = failure.evidence?.attempts ?? failure.attempt ?? null;
+    const maxAttempts = failure.evidence?.maxAttempts ?? failure.maxAttempts ?? null;
+    if (attempts !== null && attempts !== undefined) {
+      detailParts.push(
+        `${t.failureTriageAttempts}: ${
+          maxAttempts !== null && maxAttempts !== undefined
+            ? `${attempts}/${maxAttempts}`
+            : attempts
+        }`
+      );
+    }
+    const evidenceText = shortFailureText(
+      failure.evidence?.lastError ?? failure.evidence?.reason ?? failure.reason,
+      80
+    );
+    if (evidenceText) {
+      detailParts.push(`${t.failureTriageEvidence}: ${evidenceText}`);
+    }
+  }
+  const detail = detailParts.join(' · ');
+  const ariaLabel = detail ? `${label}: ${detail}` : label;
+  return (
+    <span
+      data-failure-triage-state={state}
+      aria-label={ariaLabel}
+      className={[
+        'inline-flex flex-wrap items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] leading-4 font-bold border self-start',
+        FAILURE_TRIAGE_TONE_CLASSES[state],
+      ].join(' ')}
+    >
+      <span>{label}</span>
+      {detail && <span className="font-mono font-medium">· {detail}</span>}
+    </span>
+  );
 }
 
 interface QueueCardButtonProps {
@@ -728,7 +826,7 @@ export function QueueBoardScreen({
                       <span
                         className={[
                           'px-2 py-0.5 rounded-md text-[11px] leading-4 font-bold border',
-                          failure.kind === 'budget'
+                          failure.kind === 'budget' || failure.kind === 'decision'
                             ? 'bg-amber-500/15 border-amber-500/40 text-amber-950 dark:text-amber-100'
                             : 'bg-red-500/15 border-red-500/40 text-red-950 dark:text-red-100',
                         ].join(' ')}
@@ -741,6 +839,7 @@ export function QueueBoardScreen({
                         </span>
                       )}
                     </div>
+                    <FailureTriageBadge failure={failure} t={t} />
                     <p className="text-xs leading-4 font-bold text-slate-900 dark:text-white break-words">
                       {failure.title}
                     </p>

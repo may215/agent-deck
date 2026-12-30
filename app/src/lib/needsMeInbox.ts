@@ -1,13 +1,21 @@
 import type {Locale} from '../i18n/translations.ts';
 import type {
   AgentDeckSnapshot,
+  CardFailure,
+  FailureClassification,
   InboxCategory,
   InboxSeverity,
   LaneId,
   NeedsMeItem,
 } from '../types/snapshot.ts';
 import {buildReportsAudit} from './reportsAudit.ts';
-import {failureAgeMinutes} from './failures.ts';
+import {
+  failureAgeMinutes,
+  getFailureTriageState,
+  isFailureAutoHandled,
+  isFailureParked,
+  shortFailureText,
+} from './failures.ts';
 import type {AlertsThresholdsSettings} from '../config/settingsStore.ts';
 
 export const INBOX_LOCAL_STATE_KEY = 'agent_deck_inbox_state_v1';
@@ -109,6 +117,27 @@ export function getInboxLaneLabel(lane: LaneId | null | undefined, locale: Local
   if (lane === 'main') return locale === 'he' ? 'ראשי' : 'main';
   if (lane === 'side') return locale === 'he' ? 'צד' : 'side';
   return lane;
+}
+
+function classificationLabels(classification: FailureClassification): {he: string; en: string} {
+  if (classification === 'budget') return {he: 'נעצר תקציב', en: 'Budget stopped'};
+  if (classification === 'decision') return {he: 'דורש החלטה', en: 'Decision needed'};
+  if (classification === 'transient') return {he: 'תקלה זמנית', en: 'Transient failure'};
+  return {he: 'שגיאה', en: 'Error'};
+}
+
+function failureKindLabels(failure: CardFailure): {he: string; en: string} {
+  const classification =
+    failure.classification ??
+    failure.evidence?.classification ??
+    (failure.kind === 'budget' ||
+    failure.kind === 'error' ||
+    failure.kind === 'decision' ||
+    failure.kind === 'transient'
+      ? failure.kind
+      : null);
+  if (classification) return classificationLabels(classification);
+  return {he: 'נכשל', en: 'Failed'};
 }
 
 const SEVERITY_RANK: Record<InboxSeverity, number> = {
@@ -292,25 +321,62 @@ export function collectInboxItems(
   }
 
   // 5b. Failure reports / outbox failures (failed, budget-stopped, error)
+  // Retrying / requeued / split failures are handled automatically and stay out
+  // of the inbox; parked failures join with classification + evidence.
   for (const failure of snapshot.failures ?? []) {
-    const kindHe =
-      failure.kind === 'budget' ? 'נעצר תקציב' : failure.kind === 'error' ? 'שגיאה' : 'נכשל';
-    const kindEn =
-      failure.kind === 'budget' ? 'Budget stopped' : failure.kind === 'error' ? 'Error' : 'Failed';
+    if (isFailureAutoHandled(failure)) continue;
+    const parked = isFailureParked(failure);
+    const labels = failureKindLabels(failure);
     const failureLaneHe = getInboxLaneLabel(failure.lane, 'he');
     const failureLaneEn = getInboxLaneLabel(failure.lane, 'en');
     const laneHe = failureLaneHe ? `מסלול ${failureLaneHe}` : '';
     const laneEn = failureLaneEn ? `${failureLaneEn} lane` : '';
     const sourceHe = failure.source === 'outbox' ? 'outbox' : 'דוח';
     const sourceEn = failure.source === 'outbox' ? 'outbox' : 'report';
+    const classification =
+      failure.classification ?? failure.evidence?.classification ?? null;
+    const attempts = failure.evidence?.attempts ?? failure.attempt ?? null;
+    const maxAttempts = failure.evidence?.maxAttempts ?? failure.maxAttempts ?? null;
+    const evidenceText = parked
+      ? shortFailureText(failure.evidence?.lastError ?? failure.evidence?.reason ?? failure.reason, 120)
+      : null;
+    const attemptsEn = attempts != null
+      ? (maxAttempts != null ? `${attempts}/${maxAttempts}` : String(attempts))
+      : null;
+    const detailEnParts = [`Reason: ${failure.reason} · source: ${sourceEn}`];
+    const detailHeParts = [`סיבה: ${failure.reason} · מקור: ${sourceHe}`];
+    if (parked) {
+      if (classification) {
+        detailEnParts.push(`Classification: ${classificationLabels(classification).en}`);
+        detailHeParts.push(`סיווג: ${classificationLabels(classification).he}`);
+      }
+      if (attemptsEn) {
+        detailEnParts.push(`Attempts: ${attemptsEn}`);
+        detailHeParts.push(`ניסיונות: ${attemptsEn}`);
+      }
+      if (evidenceText) {
+        detailEnParts.push(`Evidence: ${evidenceText}`);
+        detailHeParts.push(`ראיות: ${evidenceText}`);
+      }
+    }
+    const triageFields: Partial<NeedsMeItem> =
+      parked || failure.classification || failure.resolution
+        ? {
+            classification,
+            triageState: getFailureTriageState(failure),
+            attempts,
+            maxAttempts,
+            evidence: evidenceText,
+          }
+        : {};
     pushUnique({
       id: `inbox-failure-${failure.id}`,
       category: 'failure',
       severity: failure.kind === 'budget' ? 'warning' : 'critical',
-      titleEn: `${kindEn}: ${failure.title}${laneEn ? ` (${laneEn})` : ''}`,
-      titleHe: `${kindHe}: ${failure.title}${laneHe ? ` (${laneHe})` : ''}`,
-      detailEn: `Reason: ${failure.reason} · source: ${sourceEn}`,
-      detailHe: `סיבה: ${failure.reason} · מקור: ${sourceHe}`,
+      titleEn: `${labels.en}: ${failure.title}${laneEn ? ` (${laneEn})` : ''}`,
+      titleHe: `${labels.he}: ${failure.title}${laneHe ? ` (${laneHe})` : ''}`,
+      detailEn: detailEnParts.join(' · '),
+      detailHe: detailHeParts.join(' · '),
       ageMinutes: failureAgeMinutes(failure.occurredAt, snapshot.health.capturedAt),
       project: failure.project ?? null,
       agent: null,
@@ -319,6 +385,7 @@ export function collectInboxItems(
       sourceKind: 'derived-failure',
       lane: failure.lane,
       reason: failure.reason,
+      ...triageFields,
     });
   }
 

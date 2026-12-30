@@ -10,7 +10,29 @@ export function isSafeLaneId(value: unknown): value is LaneId {
   return typeof value === 'string' && SAFE_LANE_ID_PATTERN.test(value);
 }
 
-export type FailureKind = 'failed' | 'budget' | 'error';
+export type FailureKind = 'failed' | 'budget' | 'error' | 'decision' | 'transient';
+
+export type FailureClassification = 'budget' | 'transient' | 'error' | 'decision';
+
+export type FailureTriageState = 'retrying' | 'requeued' | 'split' | 'parked';
+
+export interface FailureTriageEvidence {
+  classification: FailureClassification | null;
+  attempts: number | null;
+  maxAttempts: number | null;
+  errors: string[];
+  lastError: string | null;
+  lastState: string | null;
+  reason: string | null;
+  auditRef: string | null;
+  nextAttemptAt: string | null;
+}
+
+export interface FailureAuditSummary {
+  count: number;
+  lastEvent: string | null;
+  lastAt: string | null;
+}
 
 export interface CardFailure {
   id: string;
@@ -23,6 +45,16 @@ export interface CardFailure {
   occurredAt: string | null;
   project?: string | null;
   reportFile?: string | null;
+  // Additive triage fields (Card 12/13). Absent on legacy failures.
+  classification?: FailureClassification | null;
+  resolution?: FailureTriageState | null;
+  attempt?: number | null;
+  maxAttempts?: number | null;
+  nextAttemptAt?: string | null;
+  sourceCardId?: string | null;
+  children?: string[];
+  evidence?: FailureTriageEvidence | null;
+  auditEvents?: FailureAuditSummary | null;
 }
 
 export interface LaneSummary {
@@ -265,6 +297,12 @@ export interface NeedsMeItem {
     | 'derived-failure';
   lane?: LaneId | null;
   reason?: string | null;
+  // Failure triage detail (parked failures only; absent on other inbox items).
+  classification?: FailureClassification | null;
+  triageState?: FailureTriageState | null;
+  attempts?: number | null;
+  maxAttempts?: number | null;
+  evidence?: string | null;
 }
 
 export interface QuotaWindowMetric {
