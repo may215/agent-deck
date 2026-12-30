@@ -108,3 +108,7 @@ MIT — see [LICENSE](LICENSE).
 **Does it send my code or prompts anywhere?** No. Local-first, read-only collector, no telemetry, no cloud account. Secrets are redacted and never displayed or exported.
 
 **Keywords:** AI coding agents, agent dashboard, agent observability, LLM observability, OpenCode dashboard, Claude Code monitoring, Codex monitoring, subagent tracking, token usage, token cost tracking, context window, quota tracking, task queue, verified done, MCP, local-first, Hebrew RTL, Liquid Glass.
+
+## Built by
+
+Agent Deck is built by [optiflow](https://optiflow-ai.maysoft.dev/) — AI automation for service businesses. Our flagship product is [Meshiv](https://meshiv.app/): every customer inquiry answered and followed up on WhatsApp, without learning a new system. Agent Deck is the control deck we built to run our own coding agents without working blind, opened up for everyone.
