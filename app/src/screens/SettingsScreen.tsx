@@ -1098,8 +1098,14 @@ export function SettingsScreen({
             <span>{t.collectorTitle}</span>
           </h2>
           <StatusCapsule
-            tone="unverified"
-            label={t.collectorStatusDemoLabel}
+            tone={snapshot.health.hostReachable ? 'verified' : 'unverified'}
+            label={
+              snapshot.health.hostReachable
+                ? snapshot.health.stale
+                  ? t.liveStopped
+                  : t.liveActive
+                : t.collectorStatusDemoLabel
+            }
             stale={snapshot.health.stale}
           />
         </div>

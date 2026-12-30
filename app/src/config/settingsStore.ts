@@ -92,7 +92,7 @@ export interface DeckSettings {
   messaging: MessagingIntegrationsSettings;
 }
 
-export const SETTINGS_STORAGE_KEY = 'agent_deck_settings_v1';
+export const SETTINGS_STORAGE_KEY = 'agent_deck_settings_v2';
 
 export const PALETTE_PRESETS: Record<
   Exclude<PalettePresetId, 'custom'>,
@@ -166,7 +166,7 @@ export const PALETTE_PRESETS: Record<
 
 export function createDefaultSettings(): DeckSettings {
   return {
-    locale: 'en',
+    locale: 'he',
     theme: 'light',
     glassQuality: 'auto',
     colors: {
@@ -548,7 +548,7 @@ export function loadPersistedSettings(): DeckSettings {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     return {
-      locale: parsed.locale === 'he' ? 'he' : 'en',
+      locale: parsed.locale === 'en' ? 'en' : 'he',
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       glassQuality:
         parsed.glassQuality === 'high' || parsed.glassQuality === 'reduced'

@@ -70,12 +70,12 @@ test('resolve_top_bar_controls_produces_distinct_non_duplicate_simulate_live_lab
   assert.equal(toggleOccurrences.length, 1, 'AppShell must render exactly one Simulate-live button');
 });
 
-test('reset_all_settings_toast_uses_restored_default_english_locale', () => {
+test('reset_all_settings_toast_uses_restored_default_hebrew_locale', () => {
   const defaults = createDefaultSettings();
-  assert.equal(defaults.locale, 'en');
+  assert.equal(defaults.locale, 'he');
   const toastMessage = getPostResetToastMessage();
-  assert.equal(toastMessage, TRANSLATIONS.en.settingsResetToast);
-  assert.notEqual(toastMessage, TRANSLATIONS.he.settingsResetToast);
+  assert.equal(toastMessage, TRANSLATIONS.he.settingsResetToast);
+  assert.notEqual(toastMessage, TRANSLATIONS.en.settingsResetToast);
 });
 
 test('translations_cover_localized_mode_units_and_stage_seven_without_stale_placeholders', () => {

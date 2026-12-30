@@ -213,7 +213,19 @@ export default function App() {
       setIsRefreshing(true);
       setSnapshotError(null);
       try {
-        const data = await getSnapshot({simulateStale: staleOverride});
+        const liveOrigin =
+          typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol)
+            ? window.location.origin
+            : null;
+        const data = await getSnapshot(
+          liveOrigin
+            ? {
+                simulateStale: staleOverride,
+                sourceMode: 'collector',
+                collectorUrl: liveOrigin,
+              }
+            : {simulateStale: staleOverride}
+        );
         setControlSnapshotOverride(null);
         setSnapshot(data);
       } catch (err) {
@@ -237,7 +249,18 @@ export default function App() {
     }
   }, [loadSnapshot, simulateStale, simulateLive, liveStep]);
 
-  // Deterministic demo cycle when "Simulate live (Demo)" is active
+  // Keep live collector data fresh while the tab is visible
+  useEffect(() => {
+    if (simulateLive || simulateStale) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        void loadSnapshot(false);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [simulateLive, simulateStale, loadSnapshot]);
+
+  // Deterministic demo cycle when "Simulate Live (Demo)" is active
   useEffect(() => {
     if (!simulateLive || !isTabVisible || simulateStale) return;
     const timer = window.setInterval(() => {

@@ -7,14 +7,17 @@ import {
   PauseCircle,
   Search,
   ShieldCheck,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import type {Locale, TranslationDict} from '../i18n/translations.ts';
 import type {
   AgentDeckSnapshot,
   AgentSourceTool,
+  CardFailure,
   CardStatus,
   DeckCard,
+  LaneId,
 } from '../types/snapshot.ts';
 import {formatInteger, formatMinutes, formatMissing} from '../lib/format.ts';
 import {
@@ -22,7 +25,19 @@ import {
   getHostDisplayName,
   getSourceToolLabel,
 } from '../lib/multiAdapterHosts.ts';
-import {computeQueueColumnsView} from '../lib/queueCounts.ts';
+import {
+  LANE_IDS,
+  computeQueueColumnsView,
+  deriveLaneCounts,
+  isLaneStuck,
+} from '../lib/queueCounts.ts';
+import {
+  countTodayFailures,
+  filterFailures,
+  getFailureKindTranslationKey,
+  isCardNeedsMe,
+  isCardStuck,
+} from '../lib/failures.ts';
 import {
   GlassCard,
   LiquidProgressBar,
@@ -43,6 +58,7 @@ interface QueueBoardScreenProps {
 
 interface QueueCardButtonProps {
   card: DeckCard;
+  failure?: CardFailure | null;
   snapshot: AgentDeckSnapshot;
   locale: Locale;
   stale: boolean;
@@ -57,6 +73,7 @@ interface QueueCardButtonProps {
 
 function QueueCardButton({
   card,
+  failure = null,
   snapshot,
   locale,
   stale,
@@ -87,6 +104,9 @@ function QueueCardButton({
   const isDone = card.status === 'done';
   const isUnverified = isDone && card.verification?.status === 'unverified';
   const isVerified = isDone && card.verification?.status === 'verified';
+  const needsMe = isCardNeedsMe(card, failure);
+  const stuck = isCardStuck(card);
+  const failureKindLabel = failure ? t[getFailureKindTranslationKey(failure.kind)] : null;
 
   const getStatusCapsuleMeta = (): {tone: CapsuleTone; label: string} => {
     if (isRunning) return {tone: 'running', label: t.statusRunning};
@@ -164,6 +184,21 @@ function QueueCardButton({
           <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 font-mono text-[11px] text-indigo-800 dark:text-indigo-200">
             {getSourceToolLabel(card.sourceTool, locale)}
           </span>
+          {card.lane && (
+            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] text-cyan-950 dark:text-cyan-100">
+              {card.lane === 'side' ? t.laneSide : t.laneMain}
+            </span>
+          )}
+          {needsMe && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[11px] font-bold text-amber-950 dark:text-amber-100">
+              {t.needsMeTag}
+            </span>
+          )}
+          {stuck && (
+            <span className="px-1.5 py-0.5 rounded bg-red-500/15 border border-red-500/35 text-[11px] font-bold text-red-900 dark:text-red-200">
+              {t.laneStuckLabel}
+            </span>
+          )}
           {card.hostId && (
             <span className="px-1.5 py-0.5 rounded bg-slate-500/10 font-mono text-[11px] text-slate-700 dark:text-slate-200">
               {getHostDisplayName(snapshot, card.hostId)}
@@ -210,6 +245,16 @@ function QueueCardButton({
         </p>
       )}
 
+      {failure && (
+        <p className="text-xs leading-4 text-red-950 dark:text-red-100 bg-red-500/10 border border-red-500/35 rounded-lg p-2.5 flex items-start gap-1.5">
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            <strong>{failureKindLabel}</strong> · {t.failureReasonLabel}:{' '}
+            <span className="font-mono">{failure.reason}</span>
+          </span>
+        </p>
+      )}
+
       {/* Last activity footer */}
       <div className="pt-2 border-t border-[var(--surface-divider)] flex items-center justify-between gap-2 text-xs leading-4 text-slate-600 dark:text-slate-300">
         <span className="truncate font-mono">{formatMissing(card.lastActivity)}</span>
@@ -236,6 +281,7 @@ export function QueueBoardScreen({
   const [statusFilter, setStatusFilter] = useState<'all' | CardStatus>('all');
   const [toolFilter, setToolFilter] = useState<'all' | AgentSourceTool>('all');
   const [hostFilter, setHostFilter] = useState<string>('all');
+  const [laneFilter, setLaneFilter] = useState<'all' | LaneId>('all');
   const [flashMap, setFlashMap] = useState<Record<string, 'ignite' | 'settle'>>({});
 
   const cardElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -279,11 +325,35 @@ export function QueueBoardScreen({
         statusFilter,
         toolFilter,
         hostFilter,
+        laneFilter,
       }),
-    [snapshot.cards, projectFilter, agentFilter, statusFilter, toolFilter, hostFilter, searchQuery]
+    [
+      snapshot.cards,
+      projectFilter,
+      agentFilter,
+      statusFilter,
+      toolFilter,
+      hostFilter,
+      laneFilter,
+      searchQuery,
+    ]
   );
 
   const hasActiveFilters = queueView.hasActiveFilters;
+  const laneCounts = useMemo(() => deriveLaneCounts(snapshot.cards), [snapshot.cards]);
+  const failuresToday = useMemo(() => countTodayFailures(snapshot), [snapshot]);
+  const allFailures = snapshot.failures ?? [];
+  const failureView = useMemo(
+    () => filterFailures(allFailures, {searchQuery, laneFilter}),
+    [allFailures, searchQuery, laneFilter]
+  );
+  const failureByCardId = useMemo(() => {
+    const map = new Map<string, CardFailure>();
+    for (const failure of allFailures) {
+      if (!map.has(failure.cardId)) map.set(failure.cardId, failure);
+    }
+    return map;
+  }, [allFailures]);
 
   const filteredCards = useMemo(
     () => queueView.columns.flatMap((col) => col.cards),
@@ -297,6 +367,7 @@ export function QueueBoardScreen({
     setStatusFilter('all');
     setToolFilter('all');
     setHostFilter('all');
+    setLaneFilter('all');
   };
 
   // Spring FLIP animation when cards glide across columns or reorder
@@ -391,6 +462,41 @@ export function QueueBoardScreen({
             <span aria-hidden="true" className="text-slate-400 hidden sm:inline">
               ·
             </span>
+            <span className="text-xs leading-4 text-slate-600 dark:text-slate-300">
+              {t.laneCountsLabel}:
+            </span>
+            {LANE_IDS.map((lane) => {
+              const counts = laneCounts[lane];
+              const stuck = isLaneStuck(snapshot, lane);
+              return (
+                <span
+                  key={lane}
+                  className="inline-flex flex-wrap items-center gap-1.5 text-xs leading-4 text-slate-700 dark:text-slate-200"
+                >
+                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] font-medium text-cyan-950 dark:text-cyan-100">
+                    {lane === 'side' ? t.laneSide : t.laneMain}
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {counts.doneToday}/{counts.totalToday}
+                  </span>
+                  <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                    ({t.queueRunning} {counts.running} · {t.queueWaiting} {counts.waiting})
+                  </span>
+                  {stuck && (
+                    <span className="px-1.5 py-0.5 rounded bg-red-500/15 border border-red-500/35 text-[11px] font-bold text-red-900 dark:text-red-200">
+                      {t.laneStuckLabel}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
+            <span className="inline-flex items-center gap-1.5 text-xs leading-4 font-medium text-red-900 dark:text-red-200">
+              {t.failuresTodayLabel}:{' '}
+              <strong className="font-mono tabular-nums">{failuresToday}</strong>
+            </span>
+            <span aria-hidden="true" className="text-slate-400 hidden sm:inline">
+              ·
+            </span>
             <span className="inline-flex items-center gap-1.5 text-xs leading-4 text-slate-600 dark:text-slate-300">
               <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{t.v2BoardReadOnlyNote}</span>
@@ -410,7 +516,7 @@ export function QueueBoardScreen({
         </div>
 
         {/* Filter Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-7 gap-3">
           <div className="relative">
             <Search
               className="h-4 w-4 text-slate-500 dark:text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none"
@@ -425,6 +531,17 @@ export function QueueBoardScreen({
               className="min-h-[44px] w-full rounded-lg ps-9 pe-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-indigo-600"
             />
           </div>
+
+          <select
+            value={laneFilter}
+            onChange={(e) => setLaneFilter(e.target.value as 'all' | LaneId)}
+            aria-label={t.laneCountsLabel}
+            className="min-h-[44px] w-full rounded-lg px-3 text-sm leading-5 bg-white/75 dark:bg-slate-900/60 border border-[var(--glass-rim-subtle)] text-slate-900 dark:text-white focus-visible:outline-2 focus-visible:outline-indigo-600"
+          >
+            <option value="all">{t.filterAllLanes}</option>
+            <option value="main">{t.laneMain}</option>
+            <option value="side">{t.laneSide}</option>
+          </select>
 
           <select
             value={projectFilter}
@@ -498,7 +615,7 @@ export function QueueBoardScreen({
       </GlassCard>
 
       {/* Four Frosted-Glass Tray Columns (12-col desktop -> 3 cols each; 4-col mobile -> stacked) */}
-      <div className="grid grid-cols-4 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4 items-start">
         {queueView.columns.map((col) => {
           const meta = columnMeta[col.status];
           const columnCards = col.cards;
@@ -506,7 +623,7 @@ export function QueueBoardScreen({
             <section
               key={col.status}
               aria-label={meta.title}
-              className="liquid-glass-tray col-span-4 lg:col-span-3 rounded-2xl p-4 flex flex-col gap-4"
+              className="liquid-glass-tray min-w-0 rounded-2xl p-4 flex flex-col gap-4"
             >
               {/* Column Header with Reconciled Count */}
               <header className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--surface-divider)]">
@@ -547,6 +664,7 @@ export function QueueBoardScreen({
                     <QueueCardButton
                       key={card.id}
                       card={card}
+                      failure={failureByCardId.get(card.id) ?? null}
                       snapshot={snapshot}
                       locale={locale}
                       stale={isStale}
@@ -564,6 +682,92 @@ export function QueueBoardScreen({
             </section>
           );
         })}
+
+        {/* Failures column derived from reports/ and outbox files */}
+        <section
+          aria-label={t.failuresColumnTitle}
+          className="liquid-glass-tray min-w-0 rounded-2xl p-4 flex flex-col gap-4"
+        >
+          <header className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--surface-divider)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <StatusCapsule tone="error" label={t.failuresColumnTitle} stale={isStale} />
+            </div>
+            <span className="font-mono text-sm leading-5 font-bold tabular-nums text-slate-900 dark:text-white shrink-0">
+              {failureView.length === allFailures.length
+                ? String(failureView.length)
+                : `${failureView.length}/${allFailures.length}`}
+            </span>
+          </header>
+
+          {failureView.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[var(--glass-rim-subtle)] p-6 text-center flex flex-col items-center gap-2">
+              <ShieldCheck className="h-6 w-6 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+              <p className="text-sm leading-5 font-medium text-slate-800 dark:text-slate-100">
+                {t.noFailures}
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {failureView.map((failure) => {
+                const kindLabel = t[getFailureKindTranslationKey(failure.kind)];
+                const matchedCard = snapshot.cards.find((card) => card.id === failure.cardId) ?? null;
+                return (
+                  <div
+                    key={`${failure.id}-${failure.source}-${failure.occurredAt ?? ''}`}
+                    className="rounded-xl p-3 border border-red-500/30 bg-red-500/5 flex flex-col gap-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={[
+                          'px-2 py-0.5 rounded-md text-[11px] leading-4 font-bold border',
+                          failure.kind === 'budget'
+                            ? 'bg-amber-500/15 border-amber-500/40 text-amber-950 dark:text-amber-100'
+                            : 'bg-red-500/15 border-red-500/40 text-red-950 dark:text-red-100',
+                        ].join(' ')}
+                      >
+                        {kindLabel}
+                      </span>
+                      {failure.lane && (
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] leading-4 text-cyan-950 dark:text-cyan-100">
+                          {failure.lane === 'side' ? t.laneSide : t.laneMain}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs leading-4 font-bold text-slate-900 dark:text-white break-words">
+                      {failure.title}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] leading-4">
+                      <span className="px-1.5 py-0.5 rounded bg-red-500/10 border border-red-500/30 font-mono text-red-900 dark:text-red-200 break-all">
+                        {t.failureReasonLabel}: {failure.reason}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-500/10 text-slate-700 dark:text-slate-200">
+                        {failure.source === 'outbox'
+                          ? t.failureSourceOutbox
+                          : t.failureSourceReport}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] leading-4 text-slate-600 dark:text-slate-300">
+                      <span className="truncate font-mono">
+                        {failure.occurredAt
+                          ? failure.occurredAt.slice(0, 16).replace('T', ' ')
+                          : '—'}
+                      </span>
+                      {matchedCard && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectCard(matchedCard)}
+                          className="min-h-[32px] px-2 rounded-lg text-[11px] font-medium bg-indigo-500/10 text-indigo-800 dark:text-indigo-200 hover:bg-indigo-500/20 focus-visible:outline-2 focus-visible:outline-indigo-600 transition shrink-0"
+                        >
+                          {t.inspectCard}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

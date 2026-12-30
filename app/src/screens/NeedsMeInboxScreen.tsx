@@ -104,6 +104,7 @@ export function NeedsMeInboxScreen({
     'stop-file': t.inboxCatStopFile,
     mismatch: t.inboxCatMismatch,
     quota: t.inboxCatQuota,
+    failure: t.inboxCatFailure,
   };
 
   const renderCategoryIcon = (category: InboxCategory) => {
@@ -124,6 +125,8 @@ export function NeedsMeInboxScreen({
         return <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />;
       case 'quota':
         return <Gauge className="h-4 w-4 shrink-0" aria-hidden="true" />;
+      case 'failure':
+        return <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />;
     }
   };
 
@@ -383,6 +386,16 @@ export function NeedsMeInboxScreen({
                       <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
                         {formatInteger(item.ageMinutes, numLocale)} {t.minutesUnit}
                       </span>
+                      {item.lane && (
+                        <span className="text-[11px] leading-4 px-2 py-0.5 rounded-md bg-indigo-500/12 border border-[var(--glass-rim-subtle)] text-indigo-900 dark:text-indigo-200">
+                          {item.lane === 'side' ? t.laneSide : t.laneMain}
+                        </span>
+                      )}
+                      {item.reason && (
+                        <span className="text-[11px] leading-4 px-2 py-0.5 rounded-md bg-red-500/10 border border-red-500/30 font-mono text-red-900 dark:text-red-200">
+                          {t.failureReasonLabel}: {item.reason}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-600 dark:text-slate-300">

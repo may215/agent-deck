@@ -1,6 +1,7 @@
 import type {AgentDeckSnapshot} from '../types/snapshot.ts';
 import {reconcileSnapshotTotals} from '../lib/tokensAnalytics.ts';
 import {MOCK_SNAPSHOT} from './mockSnapshot.ts';
+import {applyCollectorSnapshot, isCollectorSnapshot} from '../lib/collectorAdapter.ts';
 
 export interface SnapshotQueryOptions {
   simulateStale?: boolean;
@@ -29,11 +30,19 @@ export async function getSnapshot(
     if (!res.ok) {
       throw new Error(`Collector returned HTTP ${res.status}`);
     }
-    const remote = (await res.json()) as AgentDeckSnapshot;
-    if (options.simulateStale) {
-      remote.health.stale = true;
+    const remote = (await res.json()) as Record<string, unknown>;
+    if (isCollectorSnapshot(remote)) {
+      const live = applyCollectorSnapshot(structuredClone(MOCK_SNAPSHOT), remote);
+      if (options.simulateStale) {
+        live.health.stale = true;
+      }
+      return reconcileSnapshotTotals(live);
     }
-    return reconcileSnapshotTotals(remote);
+    const direct = remote as unknown as AgentDeckSnapshot;
+    if (options.simulateStale) {
+      direct.health.stale = true;
+    }
+    return reconcileSnapshotTotals(direct);
   }
 
   const clone: AgentDeckSnapshot = structuredClone(MOCK_SNAPSHOT);

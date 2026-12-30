@@ -6,6 +6,7 @@ import {
   createDefaultSettings,
   exportFullSettingsJson,
   exportPaletteJson,
+  loadPersistedSettings,
   parseImportedPaletteJson,
   parseImportedSettingsJson,
 } from '../src/config/settingsStore.ts';
@@ -64,4 +65,23 @@ test('settings_store_palette_and_settings_json_roundtrip_and_reset', () => {
   // Bad JSON safely rejected
   assert.equal(parseImportedPaletteJson('{broken', defaults.colors).ok, false);
   assert.equal(parseImportedSettingsJson('{"foo": 1}', defaults).ok, false);
+});
+
+test('settings_store_persisted_settings_without_locale_default_to_hebrew', () => {
+  const anyGlobal = globalThis as unknown as {window?: unknown};
+  const previousWindow = anyGlobal.window;
+  anyGlobal.window = {
+    localStorage: {
+      getItem: () => JSON.stringify({theme: 'light'}),
+      setItem: () => {},
+    },
+  };
+  try {
+    const loaded = loadPersistedSettings();
+    assert.equal(loaded.locale, 'he');
+    assert.equal(createDefaultSettings().locale, 'he');
+  } finally {
+    if (previousWindow === undefined) delete anyGlobal.window;
+    else anyGlobal.window = previousWindow;
+  }
 });

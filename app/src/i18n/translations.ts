@@ -36,6 +36,21 @@ export interface TranslationDict {
   queueRunning: string;
   queueParked: string;
   queueDoneToday: string;
+  laneMain: string;
+  laneSide: string;
+  laneCountsLabel: string;
+  filterAllLanes: string;
+  laneStuckLabel: string;
+  needsMeTag: string;
+  failuresColumnTitle: string;
+  failuresTodayLabel: string;
+  failureKindFailed: string;
+  failureKindBudget: string;
+  failureKindError: string;
+  failureReasonLabel: string;
+  failureSourceReport: string;
+  failureSourceOutbox: string;
+  noFailures: string;
   nowRunningTitle: string;
   noRunningCard: string;
   currentStep: string;
@@ -392,6 +407,7 @@ export interface TranslationDict {
   inboxCatStopFile: string;
   inboxCatMismatch: string;
   inboxCatQuota: string;
+  inboxCatFailure: string;
   inboxSevCritical: string;
   inboxSevWarning: string;
   inboxSevInfo: string;
@@ -668,7 +684,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     switchThemeDark: 'מצב כהה',
     refreshSnapshot: 'רענן תמונת מצב',
     simulateStale: 'הדמה נתונים לא עדכניים',
-    liveActive: 'פעיל · תמונת מצב מדומה',
+    liveActive: 'פעיל · מאסף חי',
     liveStopped: 'נעצר · נתונים לא עדכניים',
     staleBannerTitle: 'נתונים לא עדכניים / Stale data',
     staleBannerDesc: 'החיבור למאסף המקומי לא התרענן בזמן. חיוויים חיים הושהו.',
@@ -685,6 +701,21 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     queueRunning: 'בביצוע',
     queueParked: 'חונות להחלטה',
     queueDoneToday: 'הושלמו היום',
+    laneMain: 'מסלול ראשי',
+    laneSide: 'מסלול צד',
+    laneCountsLabel: 'לפי מסלול',
+    filterAllLanes: 'כל המסלולים',
+    laneStuckLabel: 'תקוע',
+    needsMeTag: 'צריך אותי',
+    failuresColumnTitle: 'כשלים',
+    failuresTodayLabel: 'כשלים היום',
+    failureKindFailed: 'נכשל',
+    failureKindBudget: 'נעצר תקציב',
+    failureKindError: 'שגיאה',
+    failureReasonLabel: 'סיבה',
+    failureSourceReport: 'דוח',
+    failureSourceOutbox: 'outbox',
+    noFailures: 'אין כשלים להצגה',
     nowRunningTitle: 'בביצוע כעת',
     noRunningCard: 'אין כרטיס בביצוע כעת',
     currentStep: 'שלב נוכחי',
@@ -1041,6 +1072,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     inboxCatStopFile: 'קובץ STOP',
     inboxCatMismatch: 'סתירת אימות',
     inboxCatQuota: 'סף מכסה',
+    inboxCatFailure: 'כשל',
     inboxSevCritical: 'קריטי',
     inboxSevWarning: 'אזהרה',
     inboxSevInfo: 'מידע',
@@ -1314,7 +1346,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     switchThemeDark: 'Dark mode',
     refreshSnapshot: 'Refresh snapshot',
     simulateStale: 'Simulate stale data',
-    liveActive: 'Live · Mock snapshot',
+    liveActive: 'Live · live collector',
     liveStopped: 'Paused · Stale data',
     staleBannerTitle: 'נתונים לא עדכניים / Stale data',
     staleBannerDesc: 'Local collector snapshot has not refreshed within threshold. Live indicators are paused.',
@@ -1331,6 +1363,21 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     queueRunning: 'Running',
     queueParked: 'Parked',
     queueDoneToday: 'Done today',
+    laneMain: 'Main lane',
+    laneSide: 'Side lane',
+    laneCountsLabel: 'By lane',
+    filterAllLanes: 'All lanes',
+    laneStuckLabel: 'Stuck',
+    needsMeTag: 'Needs me',
+    failuresColumnTitle: 'Failures',
+    failuresTodayLabel: 'Failures today',
+    failureKindFailed: 'Failed',
+    failureKindBudget: 'Budget stopped',
+    failureKindError: 'Error',
+    failureReasonLabel: 'Reason',
+    failureSourceReport: 'Report',
+    failureSourceOutbox: 'outbox',
+    noFailures: 'No failures to show',
     nowRunningTitle: 'Now Running',
     noRunningCard: 'No card currently running',
     currentStep: 'Current step',
@@ -1687,6 +1734,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     inboxCatStopFile: 'STOP Flag',
     inboxCatMismatch: 'Mismatch',
     inboxCatQuota: 'Quota',
+    inboxCatFailure: 'Failure',
     inboxSevCritical: 'Critical',
     inboxSevWarning: 'Warning',
     inboxSevInfo: 'Info',

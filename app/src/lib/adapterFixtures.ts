@@ -114,7 +114,7 @@ export const FICTIONAL_CODEX_FIXTURE: CodexFixture = {
 
 export const FICTIONAL_GENERIC_QUEUE_FIXTURE: GenericQueueFixture = {
   version: '1.0',
-  hostId: 'ci-runner-push',
+  hostId: 'mac-studio-local',
   capturedAt: '2026-12-30T08:17:00Z',
   cards: [
     {

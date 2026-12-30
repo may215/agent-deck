@@ -22,7 +22,13 @@ import {
   getStaleHosts,
   summarizeByTool,
 } from '../lib/multiAdapterHosts.ts';
-import {deriveQueueCountsFromCards} from '../lib/queueCounts.ts';
+import {
+  LANE_IDS,
+  deriveLaneCounts,
+  deriveQueueCountsFromCards,
+  isLaneStuck,
+} from '../lib/queueCounts.ts';
+import {countTodayFailures} from '../lib/failures.ts';
 import {
   AnimatedNumber,
   GlassCard,
@@ -58,6 +64,8 @@ export function OverviewScreen({
   const {health, cards, sessions, alerts, totals} = snapshot;
   const numLocale = locale === 'he' ? 'he-IL' : 'en-US';
   const queueCounts = deriveQueueCountsFromCards(cards);
+  const laneCounts = deriveLaneCounts(cards);
+  const failuresToday = countTodayFailures(snapshot);
   const isStale = health.stale;
   const streamActive = !isStale && !animationsPaused && !reducedMotion && !reducedQuality;
 
@@ -150,6 +158,36 @@ export function OverviewScreen({
                 {t.queueDoneToday}: <strong className="font-bold">{queueCounts.doneToday}</strong>
               </span>
             </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs leading-4">
+              <span className="text-slate-600 dark:text-slate-300">{t.laneCountsLabel}:</span>
+              {LANE_IDS.map((lane) => {
+                const counts = laneCounts[lane];
+                const stuck = isLaneStuck(snapshot, lane);
+                return (
+                  <span key={lane} className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] font-medium text-cyan-950 dark:text-cyan-100">
+                      {lane === 'side' ? t.laneSide : t.laneMain}
+                    </span>
+                    <span className="font-mono tabular-nums font-bold">
+                      {counts.doneToday}/{counts.totalToday}
+                    </span>
+                    <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                      ({t.queueRunning} {counts.running} · {t.queueWaiting} {counts.waiting})
+                    </span>
+                    {stuck && (
+                      <span className="px-1.5 py-0.5 rounded bg-red-500/15 border border-red-500/35 text-[11px] font-bold text-red-900 dark:text-red-200">
+                        {t.laneStuckLabel}
+                      </span>
+                    )}
+                  </span>
+                );
+              })}
+              <span className="inline-flex items-center gap-1.5 font-medium text-red-900 dark:text-red-200">
+                {t.failuresTodayLabel}:{' '}
+                <strong className="font-mono tabular-nums">{failuresToday}</strong>
+              </span>
+            </div>
           </div>
         </div>
       </GlassCard>
@@ -182,6 +220,11 @@ export function OverviewScreen({
                     <span className="px-2 py-0.5 rounded-md bg-indigo-500/12 border border-[var(--glass-rim-subtle)] font-mono text-[11px] text-indigo-900 dark:text-indigo-200">
                       {getSourceToolLabel(runningCard.sourceTool, locale)}
                     </span>
+                    {runningCard.lane && (
+                      <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-[11px] text-cyan-950 dark:text-cyan-100">
+                        {runningCard.lane === 'side' ? t.laneSide : t.laneMain}
+                      </span>
+                    )}
                     {runningCard.hostId && (
                       <span className="px-2 py-0.5 rounded-md bg-slate-500/10 border border-[var(--surface-divider)] font-mono text-[11px] text-slate-700 dark:text-slate-200">
                         {getHostDisplayName(snapshot, runningCard.hostId)}

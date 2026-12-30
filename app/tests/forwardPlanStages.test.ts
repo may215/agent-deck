@@ -75,11 +75,15 @@ test('stage_c_multi_tool_adapters_queue_filter_and_generic_queue_validator', () 
 
 test('stage_d_remote_hosts_stale_alert_endpoint_guard_and_secret_redaction', () => {
   const hosts = MOCK_SNAPSHOT.hosts ?? [];
-  assert.ok(hosts.length >= 3);
+  assert.ok(hosts.length >= 2);
+  assert.equal(
+    hosts.some((h) => h.name.includes('CI Runner') || h.id === 'ci-runner-push'),
+    false,
+    'Mock hosts must not include the removed CI Runner 02 fixture'
+  );
 
   const staleHosts = getStaleHosts(MOCK_SNAPSHOT);
-  assert.equal(staleHosts.length, 1);
-  assert.equal(staleHosts[0].id, 'ci-runner-push');
+  assert.equal(staleHosts.length, 0);
 
   // Host filter in Queue Board matches card host assignments
   const vpsView = computeQueueColumnsView(MOCK_SNAPSHOT.cards, {hostFilter: 'eu-vps-tailscale'});

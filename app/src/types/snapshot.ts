@@ -1,5 +1,31 @@
 export type CardStatus = 'running' | 'waiting' | 'parked' | 'done';
 
+export type LaneId = 'main' | 'side';
+
+export type FailureKind = 'failed' | 'budget' | 'error';
+
+export interface CardFailure {
+  id: string;
+  cardId: string;
+  title: string;
+  lane: LaneId | null;
+  kind: FailureKind;
+  reason: string;
+  source: 'report' | 'outbox';
+  occurredAt: string | null;
+  project?: string | null;
+  reportFile?: string | null;
+}
+
+export interface LaneSummary {
+  lane: LaneId;
+  queueId?: string | null;
+  counts: QueueCounts;
+  reports: number;
+  stop: boolean;
+  outboxState?: string | null;
+}
+
 export type AgentSourceTool = 'opencode' | 'claude-code' | 'codex' | 'generic-queue';
 
 export type HostTransportKind = 'localhost' | 'tailscale' | 'signed-push';
@@ -87,6 +113,7 @@ export interface DeckCard {
   changes?: CardChangesSummary | null;
   sourceTool?: AgentSourceTool;
   hostId?: string;
+  lane?: LaneId | null;
   permissionPending?: PendingPermissionRequest | null;
 }
 
@@ -154,6 +181,7 @@ export interface DeckAlert {
   cardTitle: string | null;
   detail: string | null;
   copyText: string;
+  lane?: LaneId | null;
 }
 
 export interface QueueCounts {
@@ -194,7 +222,8 @@ export type InboxCategory =
   | 'queue-empty'
   | 'stop-file'
   | 'mismatch'
-  | 'quota';
+  | 'quota'
+  | 'failure';
 
 export type InboxSeverity = 'critical' | 'warning' | 'info';
 
@@ -211,7 +240,15 @@ export interface NeedsMeItem {
   agent: string | null;
   cardId: string | null;
   sessionId: string | null;
-  sourceKind: 'snapshot' | 'derived-health' | 'derived-quota' | 'derived-mismatch' | 'derived-loop';
+  sourceKind:
+    | 'snapshot'
+    | 'derived-health'
+    | 'derived-quota'
+    | 'derived-mismatch'
+    | 'derived-loop'
+    | 'derived-failure';
+  lane?: LaneId | null;
+  reason?: string | null;
 }
 
 export interface QuotaWindowMetric {
@@ -447,6 +484,8 @@ export interface AgentDeckSnapshot {
   alerts: DeckAlert[];
   totals: TotalsSummary;
   needsMeInbox?: NeedsMeItem[];
+  lanes?: LaneSummary[];
+  failures?: CardFailure[];
   quotas?: QuotaSummary;
   providerQuotas?: ProviderQuotaEntry[];
   loopAlerts?: LoopDetectionAlert[];

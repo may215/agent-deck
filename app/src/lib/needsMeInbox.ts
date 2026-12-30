@@ -6,6 +6,7 @@ import type {
   NeedsMeItem,
 } from '../types/snapshot.ts';
 import {buildReportsAudit} from './reportsAudit.ts';
+import {failureAgeMinutes} from './failures.ts';
 import type {AlertsThresholdsSettings} from '../config/settingsStore.ts';
 
 export const INBOX_LOCAL_STATE_KEY = 'agent_deck_inbox_state_v1';
@@ -128,8 +129,30 @@ export function collectInboxItems(
     pushUnique(item);
   }
 
-  // 2. STOP file condition
-  if (snapshot.health.stopPresent || preview.previewStopFile) {
+  // 2. STOP file condition (global or per-lane)
+  const laneStopSummaries = (snapshot.lanes ?? []).filter((lane) => lane.stop);
+  for (const lane of laneStopSummaries) {
+    const laneHe = lane.lane === 'side' ? 'צד' : 'ראשי';
+    const laneEn = lane.lane === 'side' ? 'side' : 'main';
+    pushUnique({
+      id: `inbox-stop-lane-${lane.lane}`,
+      category: 'stop-file',
+      severity: 'critical',
+      titleEn: `STOP file active for ${laneEn} lane`,
+      titleHe: `דגל STOP פעיל במסלול ${laneHe}`,
+      detailEn: `Lane ${laneEn} is paused; waiting cards are not picked up until the STOP flag is removed.`,
+      detailHe: `המסלול ${laneHe} עצור; כרטיסים ממתינים לא נמשכים עד להסרת דגל STOP.`,
+      ageMinutes: 1,
+      project: null,
+      agent: null,
+      cardId: null,
+      sessionId: null,
+      sourceKind: 'derived-health',
+      lane: lane.lane,
+      reason: 'STOP',
+    });
+  }
+  if (((snapshot.health.stopPresent && laneStopSummaries.length === 0) || preview.previewStopFile)) {
     pushUnique({
       id: 'inbox-stop-active',
       category: 'stop-file',
@@ -201,6 +224,7 @@ export function collectInboxItems(
         cardId: card.id,
         sessionId: card.sessionId,
         sourceKind: 'derived-health',
+        lane: card.lane ?? null,
       });
     }
   }
@@ -253,8 +277,38 @@ export function collectInboxItems(
         cardId: rec.card.id,
         sessionId: rec.card.sessionId,
         sourceKind: 'derived-mismatch',
+        lane: rec.card.lane ?? null,
       });
     }
+  }
+
+  // 5b. Failure reports / outbox failures (failed, budget-stopped, error)
+  for (const failure of snapshot.failures ?? []) {
+    const kindHe =
+      failure.kind === 'budget' ? 'נעצר תקציב' : failure.kind === 'error' ? 'שגיאה' : 'נכשל';
+    const kindEn =
+      failure.kind === 'budget' ? 'Budget stopped' : failure.kind === 'error' ? 'Error' : 'Failed';
+    const laneHe = failure.lane === 'side' ? 'מסלול צד' : failure.lane === 'main' ? 'מסלול ראשי' : '';
+    const laneEn = failure.lane ? `${failure.lane} lane` : '';
+    const sourceHe = failure.source === 'outbox' ? 'outbox' : 'דוח';
+    const sourceEn = failure.source === 'outbox' ? 'outbox' : 'report';
+    pushUnique({
+      id: `inbox-failure-${failure.id}`,
+      category: 'failure',
+      severity: failure.kind === 'budget' ? 'warning' : 'critical',
+      titleEn: `${kindEn}: ${failure.title}${laneEn ? ` (${laneEn})` : ''}`,
+      titleHe: `${kindHe}: ${failure.title}${laneHe ? ` (${laneHe})` : ''}`,
+      detailEn: `Reason: ${failure.reason} · source: ${sourceEn}`,
+      detailHe: `סיבה: ${failure.reason} · מקור: ${sourceHe}`,
+      ageMinutes: failureAgeMinutes(failure.occurredAt, snapshot.health.capturedAt),
+      project: failure.project ?? null,
+      agent: null,
+      cardId: failure.cardId,
+      sessionId: null,
+      sourceKind: 'derived-failure',
+      lane: failure.lane,
+      reason: failure.reason,
+    });
   }
 
   // 6. Quota threshold alerts (70% / 85% / 95%)
@@ -329,4 +383,5 @@ export const ALL_INBOX_CATEGORIES: readonly InboxCategory[] = [
   'stop-file',
   'mismatch',
   'quota',
+  'failure',
 ];

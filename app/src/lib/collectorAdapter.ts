@@ -1,24 +1,79 @@
-import type {AgentDeckSnapshot, DeckAlert, DeckCard} from '../types/snapshot.ts';
+import type {
+  AgentDeckSnapshot,
+  AgentSession,
+  CardFailure,
+  DeckAlert,
+  DeckCard,
+  FailureKind,
+  LaneId,
+  LaneSummary,
+} from '../types/snapshot.ts';
 
-// Maps the local collector contract (queue/totals/alerts) onto the UI snapshot.
-// Fields the collector does not provide yet keep the base values and stay
-// labeled demo in the UI; queue, counts, totals, alerts and health are live.
+// Maps the local collector contract (queue/totals/alerts/lanes/failures) onto
+// the UI snapshot. Demo-only fields from the base snapshot are cleared so live
+// views never show fictional inbox items, hosts, quotas or totals.
 export interface CollectorSnapshot {
   contractVersion: string;
   sampledAt: string;
   stale: boolean;
-  host: {stopPresent: boolean; status?: {opencodeVersion?: string} | null};
+  host: {
+    stopPresent: boolean;
+    opencodeVersion?: string | null;
+    status?: {opencodeVersion?: string} | null;
+    lanes?: Record<string, Record<string, unknown>> | null;
+  };
   queue: {
     counts: AgentDeckSnapshot['queueCounts'];
     cards: Array<Record<string, unknown>>;
   };
   alerts: Array<Record<string, unknown>>;
+  sessions?: Array<Record<string, unknown>>;
+  failures?: Array<Record<string, unknown>>;
   totals: {tokensToday: number; costTodayUsd: number; completedToday: number};
 }
 
 export function isCollectorSnapshot(value: unknown): value is CollectorSnapshot {
   const v = value as CollectorSnapshot;
   return Boolean(v && typeof v === 'object' && v.queue && Array.isArray(v.queue.cards) && v.totals);
+}
+
+const LANE_IDS: readonly LaneId[] = ['main', 'side'];
+
+function normalizeLane(value: unknown): LaneId | null {
+  return value === 'main' || value === 'side' ? value : null;
+}
+
+function normalizeFailureKind(value: unknown): FailureKind | null {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  if (v === 'failed' || v === 'budget' || v === 'error') return v;
+  if (!v) return null;
+  if (v.includes('budget') || v.includes('quota')) return 'budget';
+  if (v.includes('error') || v.includes('crash')) return 'error';
+  if (
+    v.includes('fail') ||
+    v.includes('timeout') ||
+    v.includes('stop') ||
+    v.includes('abort') ||
+    v.includes('cancel') ||
+    v.includes('reject')
+  ) {
+    return 'failed';
+  }
+  return null;
+}
+
+function countLaneCards(cards: readonly DeckCard[], lane: LaneId): LaneSummary['counts'] {
+  const counts = {waiting: 0, running: 0, parked: 0, doneToday: 0, totalToday: 0};
+  for (const card of cards) {
+    if ((card.lane ?? 'main') !== lane) continue;
+    counts.totalToday += 1;
+    if (card.status === 'waiting') counts.waiting += 1;
+    else if (card.status === 'running') counts.running += 1;
+    else if (card.status === 'parked') counts.parked += 1;
+    else if (card.status === 'done') counts.doneToday += 1;
+  }
+  return counts;
 }
 
 function mapCard(raw: Record<string, unknown>): DeckCard {
@@ -38,7 +93,12 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
     lastActivity: (raw.lastActivityAt as string) ?? (raw.updatedAt as string) ?? null,
     tokens: tokens > 0 ? {input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0} : null,
     costUsd: (raw.costUsd as number) ?? null,
-    budget: null,
+    budget: raw.budget && typeof raw.budget === 'object'
+      ? {
+          maxMinutes: Number((raw.budget as Record<string, unknown>).maxMinutes) || null,
+          maxTokens: Number((raw.budget as Record<string, unknown>).maxTokens) || null,
+        }
+      : null,
     currentStep: (raw.currentStep as string) ?? null,
     stopCondition: (raw.stopCondition as string) ?? null,
     decisionPrompt: (raw.decisionPrompt as string) ?? null,
@@ -48,6 +108,7 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
       ? {status: raw.verified === true ? 'verified' : 'unverified', claimed: 'done', evidence: (raw.evidence as string) ?? null, testsPassed: null, testsTotal: null}
       : null,
     audit: null,
+    lane: normalizeLane(raw.lane),
   };
 }
 
@@ -62,32 +123,166 @@ function mapAlert(raw: Record<string, unknown>): DeckAlert {
     cardTitle: null,
     detail: String(raw.message ?? ''),
     copyText: String(raw.message ?? ''),
+    lane: normalizeLane(raw.lane),
+  };
+}
+
+function mapFailure(raw: Record<string, unknown>): CardFailure | null {
+  const kind = normalizeFailureKind(raw.kind) ?? normalizeFailureKind(raw.reason);
+  if (!kind) return null;
+  const cardId = String(raw.cardId ?? raw.id ?? '');
+  if (!cardId) return null;
+  return {
+    id: String(raw.id ?? cardId),
+    cardId,
+    title: String(raw.title ?? cardId),
+    lane: normalizeLane(raw.lane),
+    kind,
+    reason: String(raw.reason ?? kind),
+    source: raw.source === 'outbox' ? 'outbox' : 'report',
+    occurredAt: (raw.occurredAt as string) ?? null,
+    project: (raw.project as string) ?? null,
+    reportFile: (raw.reportFile as string) ?? null,
+  };
+}
+
+function mapLaneSummaries(
+  hostLanes: Record<string, Record<string, unknown>> | null | undefined,
+  cards: readonly DeckCard[]
+): LaneSummary[] {
+  return LANE_IDS.map((lane) => {
+    const raw = hostLanes && typeof hostLanes[lane] === 'object' ? hostLanes[lane] : null;
+    if (raw && raw.counts && typeof raw.counts === 'object') {
+      const c = raw.counts as Record<string, unknown>;
+      const stopObj = raw.stop && typeof raw.stop === 'object' ? (raw.stop as Record<string, unknown>) : null;
+      const currentOutbox =
+        raw.currentOutbox && typeof raw.currentOutbox === 'object'
+          ? (raw.currentOutbox as Record<string, unknown>)
+          : null;
+      return {
+        lane,
+        queueId: (raw.queueId as string) ?? null,
+        counts: {
+          waiting: Number(c.waiting) || 0,
+          running: Number(c.running) || 0,
+          parked: Number(c.parked) || 0,
+          doneToday: Number(c.doneToday) || 0,
+          totalToday: Number(c.totalToday) || 0,
+        },
+        reports: Number(raw.reports) || 0,
+        stop: Boolean(stopObj?.present),
+        outboxState: (currentOutbox?.state as string) ?? null,
+      };
+    }
+    return {
+      lane,
+      queueId: null,
+      counts: countLaneCards(cards, lane),
+      reports: 0,
+      stop: false,
+      outboxState: null,
+    };
+  });
+}
+
+function mapSession(raw: Record<string, unknown>): AgentSession {
+  const tokens = raw.tokens && typeof raw.tokens === 'object'
+    ? (raw.tokens as Record<string, unknown>)
+    : null;
+  const status = raw.status === 'busy' || raw.status === 'error' ? raw.status : 'idle';
+  return {
+    id: String(raw.id ?? 'session'),
+    parentId: (raw.parentId as string) ?? null,
+    title: (raw.title as string) ?? null,
+    project: (raw.project as string) ?? null,
+    agent: (raw.agent as string) ?? null,
+    model: (raw.model as string) ?? null,
+    modelVariant: (raw.modelVariant as string) ?? null,
+    status,
+    startedAt: (raw.startedAt as string) ?? null,
+    elapsedMinutes: (raw.elapsedMinutes as number) ?? null,
+    lastActivity: (raw.lastActivity as string) ?? null,
+    startOffsetMinutes: (raw.startOffsetMinutes as number) ?? null,
+    endOffsetMinutes: (raw.endOffsetMinutes as number) ?? null,
+    contextPercent: (raw.contextPercent as number) ?? null,
+    lastTool: (raw.lastTool as string) ?? null,
+    lastToolCall: (raw.lastToolCall as AgentSession['lastToolCall']) ?? null,
+    recentTools: null,
+    tokens: tokens
+      ? {
+          input: (tokens.input as number) ?? null,
+          output: (tokens.output as number) ?? null,
+          reasoning: (tokens.reasoning as number) ?? null,
+          cacheRead: (tokens.cacheRead as number) ?? null,
+          cacheWrite: (tokens.cacheWrite as number) ?? null,
+        }
+      : null,
+    tokensTotal: (raw.tokensTotal as number) ?? null,
+    costUsd: (raw.costUsd as number) ?? null,
+    sourceTool: 'opencode',
   };
 }
 
 export function applyCollectorSnapshot(base: AgentDeckSnapshot, collector: CollectorSnapshot): AgentDeckSnapshot {
   const cards = collector.queue.cards.map(mapCard);
+  const sessions = Array.isArray(collector.sessions)
+    ? collector.sessions.filter((s) => s && typeof s === 'object').map(mapSession)
+    : [];
+  const failures = Array.isArray(collector.failures)
+    ? collector.failures
+        .filter((f) => f && typeof f === 'object')
+        .map(mapFailure)
+        .filter((f): f is CardFailure => Boolean(f))
+    : [];
+  const lanes = mapLaneSummaries(collector.host.lanes, cards);
   return {
     ...base,
     health: {
       hostReachable: true,
-      opencodeVersion: collector.host.status?.opencodeVersion ?? base.health.opencodeVersion,
+      opencodeVersion:
+        collector.host.opencodeVersion ??
+        collector.host.status?.opencodeVersion ??
+        base.health.opencodeVersion,
       stopPresent: collector.host.stopPresent,
       stale: collector.stale,
       capturedAt: collector.sampledAt,
     },
     queueCounts: collector.queue.counts,
     cards,
-    alerts: collector.alerts.map(mapAlert),
+    sessions,
+    alerts: (collector.alerts ?? []).map(mapAlert),
+    lanes,
+    failures,
+    // Live collector snapshots must never inherit fictional demo/demo-fallback data.
+    needsMeInbox: [],
+    quotas: undefined,
+    providerQuotas: [],
+    loopAlerts: [],
+    contextComposition: undefined,
+    gitChanges: undefined,
+    historicalSessions: [],
+    snapshotHistory: [],
+    configHealth: [],
+    previousPeriod: undefined,
+    activityHeatmap: [],
+    sankeyFlows: [],
+    hosts: [],
+    collectorDiagnostics: undefined,
     totals: {
-      ...base.totals,
       today: {
         tokens: collector.totals.tokensToday,
         costUsd: collector.totals.costTodayUsd,
         done: collector.queue.counts.doneToday,
         total: collector.queue.counts.totalToday,
-        breakdown: {input: collector.totals.tokensToday, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0},
+        breakdown: {
+          input: collector.totals.tokensToday,
+          output: 0,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+        },
       },
+      sevenDays: {tokens: 0, costUsd: 0, daily: []},
     },
   };
 }

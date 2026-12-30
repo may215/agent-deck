@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectSnapshot, deriveCounts, deriveTotals, redact } from '../src/collector.js';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { collectSnapshot, deriveCounts, deriveTotals, redact, applyOutboxStatuses } from '../src/collector.js';
 
 const queueDir = new URL('./fixtures/queue', import.meta.url).pathname;
 const now = new Date('2026-12-30T09:00:00.000Z');
@@ -36,4 +39,222 @@ test('empty queue alerts queue-empty and totals are zero-safe', async () => {
   assert.equal(snap.queue.counts.totalToday, 0);
   assert.equal(snap.totals.costPerCompletedCardUsd, null);
   assert.ok(snap.alerts.some((a) => a.kind === 'queue-empty'));
+});
+
+test('real two-lane queue without card status derives running from queue-outbox.json read-only', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-outbox-'));
+  try {
+    const queueJson = JSON.stringify({
+      queue_id: 'q1',
+      cards: [
+        { id: 'card-1', title: 'Install Agent Deck', agent: 'build', model: { providerID: 'alibaba-token-plan', id: 'deepseek' }, directory: '/tmp/project-a', token_budget: 500000, timeout_minutes: 90 },
+        { id: 'card-2', title: 'Next card', directory: '/tmp/other' },
+      ],
+    });
+    const outboxJson = JSON.stringify({ queue_id: 'q1', state: 'running', results: [], updated_at: '2026-12-30T15:02:08.268Z' });
+    await writeFile(join(dir, 'queue.json'), queueJson);
+    await writeFile(join(dir, 'queue-outbox.json'), outboxJson);
+    const snap = await collectSnapshot({ queueDir: dir, now, statusFile: null });
+    assert.deepEqual(snap.queue.counts, { waiting: 1, running: 1, parked: 0, doneToday: 0, totalToday: 2 });
+    assert.equal(snap.queue.cards[0].status, 'running');
+    assert.equal(snap.queue.cards[0].model, 'alibaba-token-plan/deepseek');
+    assert.equal(snap.queue.cards[0].project, 'project-a');
+    assert.deepEqual(snap.queue.cards[0].budget, { maxMinutes: 90, maxTokens: 500000 });
+    assert.ok(!snap.alerts.some((a) => a.kind === 'queue-empty'));
+    // Read-only guarantee: queue and outbox files are byte-identical after collecting.
+    assert.equal(await readFile(join(dir, 'queue.json'), 'utf8'), queueJson);
+    assert.equal(await readFile(join(dir, 'queue-outbox.json'), 'utf8'), outboxJson);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('outbox results mark done cards and remaining pending cards wait when state is not running', () => {
+  const cards = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const done = applyOutboxStatuses(cards, { state: 'completed', results: [{ id: 'a' }, { card_id: 'b' }] });
+  assert.deepEqual(done.map((c) => c.status), ['done', 'done', 'waiting']);
+  const positional = applyOutboxStatuses(cards, { state: 'idle', results: ['x'] });
+  assert.deepEqual(positional.map((c) => c.status), ['done', 'waiting', 'waiting']);
+});
+
+test('status.json sessions object {data,cursor} is unwrapped and normalized with busy flag', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-status-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({ cards: [] }));
+    const statusFile = join(dir, 'status.json');
+    await writeFile(statusFile, JSON.stringify({
+      info: { version: '2.4.4' },
+      active: { data: { ses_live: { type: 'running' } } },
+      sessions: {
+        data: [
+          { id: 'ses_live', title: 'Running card', agent: 'build', model: { providerID: 'p', id: 'm', variant: 'default' }, cost: 0.25, tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 100, write: 0 } }, time: { created: 1798642928327, updated: 1798642990338 }, location: { directory: '/tmp/proj' } },
+          { id: 'ses_idle', title: 'Idle card', tokens: {}, time: {} },
+        ],
+        cursor: null,
+      },
+    }));
+    const snap = await collectSnapshot({ queueDir: dir, statusFile, now });
+    assert.equal(snap.sessions.length, 2);
+    assert.equal(snap.sessions[0].status, 'busy');
+    assert.equal(snap.sessions[1].status, 'idle');
+    assert.equal(snap.sessions[0].model, 'p/m');
+    assert.equal(snap.sessions[0].tokens.cacheRead, 100);
+    assert.equal(snap.sessions[0].tokensTotal, 17);
+    assert.equal(snap.sessions[0].costUsd, 0.25);
+    assert.equal(snap.sessions[0].project, 'proj');
+    assert.equal(snap.sessions[0].startedAt, new Date(1798642928327).toISOString());
+    assert.equal(snap.host.opencodeVersion, '2.4.4');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('two lanes: main queue.json + side queue-side.json reconcile counts and side card is visible', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-lanes-'));
+  try {
+    const mainQueue = JSON.stringify({
+      queue_id: 'queue-main',
+      cards: [
+        { id: 'main-1', title: 'Main card one' },
+        { id: 'main-2', title: 'Main card two' },
+      ],
+    });
+    const sideQueue = JSON.stringify({
+      queue_id: 'queue-side',
+      cards: [{ id: 'side-1', title: 'Side lane card', directory: '/tmp/project-b' }],
+    });
+    const mainOutbox = JSON.stringify({ lane: 'main', queue_id: 'queue-main', state: 'running', results: [], updated_at: '2026-12-30T16:31:00.000Z' });
+    const sideOutbox = JSON.stringify({ lane: 'side', queue_id: 'queue-side', state: 'running', results: [], updated_at: '2026-12-30T16:31:05.000Z' });
+    const stateSide = JSON.stringify({ lane: 'side', processed: ['a', 'b', 'c'], rejected: [] });
+    await writeFile(join(dir, 'queue.json'), mainQueue);
+    await writeFile(join(dir, 'queue-side.json'), sideQueue);
+    await writeFile(join(dir, 'queue-outbox-main.json'), mainOutbox);
+    await writeFile(join(dir, 'queue-outbox-side.json'), sideOutbox);
+    await writeFile(join(dir, 'state-side.json'), stateSide);
+    const snap = await collectSnapshot({ queueDir: dir, now });
+    assert.equal(snap.queue.cards.length, 3);
+    const sideCard = snap.queue.cards.find((c) => c.id === 'side-1');
+    assert.ok(sideCard, 'side card must be present in snapshot');
+    assert.equal(sideCard.lane, 'side');
+    assert.equal(sideCard.status, 'running');
+    assert.equal(sideCard.project, 'project-b');
+    assert.deepEqual(snap.queue.counts, { waiting: 1, running: 2, parked: 0, doneToday: 0, totalToday: 3 });
+    assert.equal(snap.queue.counts.waiting + snap.queue.counts.running + snap.queue.counts.parked + snap.queue.counts.doneToday, snap.queue.counts.totalToday);
+    const laneSum = snap.host.lanes.main.counts.totalToday + snap.host.lanes.side.counts.totalToday;
+    assert.equal(laneSum, snap.queue.counts.totalToday);
+    assert.equal(snap.host.lanes.side.queueId, 'queue-side');
+    assert.equal(snap.host.lanes.side.state.processed, 3);
+    assert.equal(snap.host.lanes.side.outbox.state, 'running');
+    // Read-only guarantee across both lanes' files.
+    assert.equal(await readFile(join(dir, 'queue.json'), 'utf8'), mainQueue);
+    assert.equal(await readFile(join(dir, 'queue-side.json'), 'utf8'), sideQueue);
+    assert.equal(await readFile(join(dir, 'queue-outbox-side.json'), 'utf8'), sideOutbox);
+    assert.equal(await readFile(join(dir, 'state-side.json'), 'utf8'), stateSide);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('lane STOP and global STOP are reported separately in alerts and host state', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-stop-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({ cards: [{ id: 'm1', title: 'Main', status: 'waiting' }] }));
+    await writeFile(join(dir, 'queue-side.json'), JSON.stringify({ cards: [{ id: 's1', title: 'Side', status: 'waiting' }] }));
+    await writeFile(join(dir, 'STOP-side'), '');
+    let snap = await collectSnapshot({ queueDir: dir, now });
+    assert.equal(snap.host.stopPresent, true);
+    assert.equal(snap.host.stop.global, false);
+    assert.equal(snap.host.stop.lanes.side.present, true);
+    assert.equal(snap.host.stop.lanes.side.source, 'STOP-side');
+    assert.equal(snap.host.stop.lanes.main.present, false);
+    let stopAlerts = snap.alerts.filter((a) => a.kind === 'stop');
+    assert.equal(stopAlerts.length, 1);
+    assert.equal(stopAlerts[0].id, 'stop-present-side');
+    assert.equal(stopAlerts[0].lane, 'side');
+    await writeFile(join(dir, 'STOP'), '');
+    snap = await collectSnapshot({ queueDir: dir, now });
+    assert.equal(snap.host.stop.global, true);
+    stopAlerts = snap.alerts.filter((a) => a.kind === 'stop');
+    assert.equal(stopAlerts.length, 2);
+    assert.ok(stopAlerts.some((a) => a.id === 'stop-present' && a.lane === null));
+    assert.ok(stopAlerts.some((a) => a.id === 'stop-present-side' && a.lane === 'side'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('per-lane and global report counts are reported', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-reports-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({ cards: [] }));
+    await mkdir(join(dir, 'reports'), { recursive: true });
+    await writeFile(join(dir, 'reports', 'main-a.json'), '{}');
+    await writeFile(join(dir, 'reports', 'side-b.json'), '{}');
+    await writeFile(join(dir, 'reports', 'side-c.md'), '');
+    await writeFile(join(dir, 'reports', 'legacy-d.json'), '{}');
+    const snap = await collectSnapshot({ queueDir: dir, now });
+    assert.equal(snap.host.reportCount, 4);
+    assert.deepEqual(snap.host.reports, { total: 4, main: 1, side: 2, unlabeled: 1 });
+    assert.equal(snap.host.lanes.main.reports, 1);
+    assert.equal(snap.host.lanes.side.reports, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('failures from reports and outbox classify failed/budget/error with dedupe, lane and reason', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-failures-'));
+  try {
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({ cards: [] }));
+    await mkdir(join(dir, 'reports'), { recursive: true });
+    await writeFile(join(dir, 'reports', 'main-card-1.json'), JSON.stringify({
+      id: 'card-1', title: 'Budget card', lane: 'main', state: 'token-budget-exceeded',
+      updated_at: '2026-12-30T10:00:00.000Z',
+    }));
+    await writeFile(join(dir, 'reports', 'card-1.json'), JSON.stringify({
+      id: 'card-1', title: 'Budget card duplicate', state: 'token-budget-exceeded',
+      updated_at: '2026-12-30T10:00:00.000Z',
+    }));
+    await writeFile(join(dir, 'reports', 'side-card-2.json'), JSON.stringify({
+      id: 'card-2', title: 'Timeout card', lane: 'side', state: 'timeout',
+      updated_at: '2026-12-30T11:00:00.000Z',
+    }));
+    await writeFile(join(dir, 'reports', 'card-3.json'), JSON.stringify({
+      id: 'card-3', title: 'Error card', state: 'error', updated_at: '2026-12-30T12:00:00.000Z',
+    }));
+    await writeFile(join(dir, 'reports', 'card-4.json'), JSON.stringify({
+      id: 'card-4', title: 'Failed card', state: 'failed', updated_at: '2026-12-30T09:00:00.000Z',
+    }));
+    await writeFile(join(dir, 'reports', 'card-ok.json'), JSON.stringify({
+      id: 'card-ok', title: 'Done card', state: 'done', outcome: 'succeeded',
+      updated_at: '2026-12-30T13:00:00.000Z',
+    }));
+    await writeFile(join(dir, 'outbox-main.json'), JSON.stringify({
+      id: 'card-5', title: 'Outbox failed', lane: 'main', state: 'failed', updated_at: '2026-12-30T14:00:00.000Z',
+    }));
+    await writeFile(join(dir, 'queue-outbox-side.json'), JSON.stringify({
+      lane: 'side', state: 'running', results: [{ id: 'card-6', title: 'Outbox error', outcome: 'error' }],
+    }));
+    const snap = await collectSnapshot({ queueDir: dir, now });
+    assert.equal(snap.failures.length, 6);
+    const byId = Object.fromEntries(snap.failures.map((f) => [f.id, f]));
+    assert.equal(byId['card-1'].kind, 'budget');
+    assert.equal(byId['card-1'].reason, 'token-budget-exceeded');
+    assert.equal(byId['card-1'].lane, 'main');
+    assert.equal(byId['card-1'].source, 'report');
+    assert.equal(byId['card-2'].kind, 'failed');
+    assert.equal(byId['card-2'].reason, 'timeout');
+    assert.equal(byId['card-2'].lane, 'side');
+    assert.equal(byId['card-3'].kind, 'error');
+    assert.equal(byId['card-4'].kind, 'failed');
+    assert.equal(byId['card-5'].kind, 'failed');
+    assert.equal(byId['card-5'].source, 'outbox');
+    assert.equal(byId['card-5'].lane, 'main');
+    assert.equal(byId['card-6'].kind, 'error');
+    assert.equal(byId['card-6'].lane, 'side');
+    assert.equal(byId['card-ok'], undefined);
+    assert.equal(snap.failures[0].id, 'card-5');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
