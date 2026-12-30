@@ -28,13 +28,34 @@ Coding agents work blind spots into your day: a queue sits empty for hours, a st
 
 ## Features
 
-- **Live overview** — host health, now-running card, queue counts, alerts, agent communication map with information-transfer animation.
-- **Queue board** — waiting / running / parked (needs decision) / done, cards glide between columns, filters and search, card detail drawer with budgets, stop condition, report and verification evidence.
-- **Sessions & subagents** — tree, execution waterfall, context %, last tool call, per-agent model and tokens.
-- **Tokens & cost** — per card/agent/model/project, cache hit rate, budgets, burn rate, 7-day chart, CSV/JSON export.
-- **Reports audit** — claimed vs verified, mismatch queue oldest-first, evidence checklist (tests, live version, diff, health).
-- **Settings** — Hebrew RTL + full English, light/dark Liquid Glass themes, color palette management with contrast check, font management, alert thresholds, quiet hours, Shabbat/holiday pause.
-- **Demo mode** — fictional data + "simulate live" toggle, so you can see everything before connecting anything.
+### See the work
+- **Live overview** — host health, now-running card, queue counts, alerts, stale-data honesty banner, agent communication map with information-transfer animation.
+- **Queue board** — waiting / running / parked (needs decision) / done, cards glide between columns, filters and search, card detail drawer with budgets, stop condition, report and verification evidence. Two-lane queues (main + side) with per-lane and global STOP state.
+- **Sessions & subagents** — tree, execution waterfall, context %, last tool call, per-agent provider + model and tokens. Working across many models? See the full distribution: sessions, tokens and cost per model, model switches in history.
+- **Needs-me inbox** — permission prompts, questions, errors, stuck cards and quota warnings in one place, oldest first, with snooze, mark-seen and copy.
+- **Stuck & loop detection** — empty queue, STOP deadlock, no-progress cards, repeated tool loops, context near full.
+
+### Trust the numbers
+- **Tokens & cost** — per card/agent/model/project, cache hit rate, budgets, burn rate, 7-day chart, CSV/JSON export. Totals reconcile across screens.
+- **Quotas** — provider quota burn-down, reset times, kill-switch thresholds before a runaway session eats the month.
+- **Context composition** — what fills the context window: system, tools, files, history.
+- **Reports audit** — claimed vs verified, mismatch queue oldest-first, evidence checklist (tests, live version, diff, health). A "done" claim is never shown as verified without evidence.
+- **Changes & PR view** — files changed per card, diff size, linked PRs and commits.
+- **Metrics & graphs** — throughput, cycle time, success rate, token trends, period comparison, activity heatmap; every chart has a table and export.
+- **History, replay & compare** — scrub past runs, replay a session timeline, compare two runs side by side.
+- **Config health** — agents, skills, MCP servers and permissions inventory with drift warnings.
+
+### Reach you where you are
+- **Messaging alerts** — Slack, Discord, Telegram, email and generic webhook routing per event type, with dedupe, quiet hours and Shabbat/holiday pause.
+- **Command palette** — keyboard-first navigation and actions (Ctrl/Cmd+K).
+- **Control plane (v2)** — approve, park, resume, steer and kill with confirmation and a full audit log; MCP endpoint so your assistant can ask the deck what is running.
+
+### Fit any setup
+- **Universal adapters** — one normalized snapshot contract; OpenCode first, generic queue contract documented, Claude Code and Codex next, adapter SDK to write your own.
+- **Remote hosts** — a collector per machine or server, Tailscale-friendly, per-host token, multi-host overview.
+- **Languages & design** — Hebrew RTL + full English, light/dark Liquid Glass themes, color palette management with live contrast check, font management, reduced-motion and reduced-transparency support, WCAG AA.
+- **Production basics** — health route, versioned error logs with copyable toasts, settings export/import (no secrets), PWA install, Docker, noindex.
+- **Demo mode** — fictional data + clearly labeled "simulate live" toggle, so you can see everything before connecting anything. Demo activity is never presented as real.
 
 ## Adapters
 
