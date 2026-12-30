@@ -2,7 +2,7 @@
 // Reads configured lane queues (default main/side, 1..N lanes), per-lane and
 // global outbox/state/reports/STOP, and an optional status probe JSON,
 // emits the normalized snapshot contract.
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import {
   redact,
@@ -237,87 +237,601 @@ function laneFromFileName(fileName, laneNames) {
   return null;
 }
 
-function reportFailureFromJson(raw, fileName, laneNames) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const stateKind = classifyFailure(raw.state);
-  const outcomeKind = classifyFailure(raw.outcome);
-  const kind = stateKind ?? outcomeKind;
-  if (!kind) return null;
+// --- Failure triage artifacts (Card 11 bridge, read-only) ------------------
+// The collector reads two fixed safe basenames from the queue/bridge dir
+// (`failure-audit.jsonl`, `needs-me.json`) plus optional `triage` /
+// `triage_state` blocks already present on report/outbox JSON. Absent or
+// disabled triage artifacts leave legacy failure entries byte-for-byte
+// identical (no additive fields are attached when nothing is known).
+const TRIAGE_AUDIT_FILE = 'failure-audit.jsonl';
+const TRIAGE_NEEDS_ME_FILE = 'needs-me.json';
+const TRIAGE_MAX_BYTES = 2 * 1024 * 1024;
+const TRIAGE_CLASSES = new Set(['budget', 'transient', 'error', 'decision']);
+const TRIAGE_STATUSES = new Set(['retrying', 'requeued', 'requeued-split', 'parked', 'stopped']);
+const TRIAGE_ID_RE = /^[a-z0-9][a-z0-9-]{0,80}$/;
+const TRIAGE_DONE_RE = /^(done|succeeded|completed|ok)$/;
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function triageInt(value, { min = 1, max = 100 } = {}) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const i = Math.floor(n);
+  if (i < min || i > max) return null;
+  return i;
+}
+
+function shortTriageText(value, max = 200) {
+  if (typeof value !== 'string') return null;
+  const out = redact(value).replace(/\s+/g, ' ').trim();
+  if (!out) return null;
+  return out.slice(0, max);
+}
+
+function isoOrNull(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString();
+  if (typeof value === 'string' && value.trim() && Number.isFinite(Date.parse(value))) return value.trim();
+  return null;
+}
+
+function triageId(value) {
+  return typeof value === 'string' && TRIAGE_ID_RE.test(value) ? value : null;
+}
+
+function validTriageClass(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return TRIAGE_CLASSES.has(v) ? v : null;
+}
+
+function triageStatus(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return TRIAGE_STATUSES.has(v) ? v : null;
+}
+
+function resolutionFromStatus(status) {
+  if (status === 'retrying') return 'retrying';
+  if (status === 'requeued-split') return 'split';
+  if (status === 'requeued') return 'requeued';
+  if (status === 'parked') return 'parked';
+  return null;
+}
+
+function resolutionFromEvent(event) {
+  if (event === 'retried') return 'retrying';
+  if (event === 'split') return 'split';
+  if (event === 'split-child') return 'requeued';
+  if (event === 'parked') return 'parked';
+  return null;
+}
+
+// Classification -> additive FailureKind value while preserving existing
+// classifyFailure kinds for entries without a classification.
+function kindFromClassification(classification, legacyKind) {
+  if (classification === 'budget') return 'budget';
+  if (classification === 'decision') return 'decision';
+  if (classification === 'error') return 'error';
+  if (classification === 'transient') return 'failed';
+  return legacyKind ?? null;
+}
+
+function normalizeTriageEvidence(raw) {
+  if (!isPlainObject(raw)) return null;
+  const errors = (Array.isArray(raw.errors) ? raw.errors : [])
+    .filter((e) => typeof e === 'string' && e.trim())
+    .slice(0, 3)
+    .map((e) => shortTriageText(e, 200))
+    .filter(Boolean);
+  return {
+    classification: validTriageClass(raw.classification),
+    attempts: triageInt(raw.attempts ?? raw.attempt),
+    maxAttempts: triageInt(raw.max_attempts ?? raw.maxAttempts),
+    errors,
+    lastError: raw.last_error != null
+      ? shortTriageText(String(raw.last_error), 200)
+      : (raw.lastError != null ? shortTriageText(String(raw.lastError), 200) : null),
+    lastState: raw.last_state != null
+      ? shortTriageText(String(raw.last_state), 80)
+      : (raw.lastState != null ? shortTriageText(String(raw.lastState), 80) : null),
+    sourceCardId: triageId(raw.source_card_id ?? raw.sourceCardId),
+    auditRef: raw.audit_ref != null
+      ? shortTriageText(String(raw.audit_ref), 200)
+      : (raw.auditRef != null ? shortTriageText(String(raw.auditRef), 200) : null),
+    nextAttemptAt: isoOrNull(raw.next_attempt_at ?? raw.nextAttemptAt),
+  };
+}
+
+// Extracts the additive `triage` block (and/or `triage_state`) from a report
+// or outbox JSON object. Malformed blocks return null (treated as absent).
+function extractTriageBlock(raw) {
+  if (!isPlainObject(raw)) return null;
+  const t = isPlainObject(raw.triage) ? raw.triage : null;
+  const ts = typeof raw.triage_state === 'string' ? raw.triage_state : null;
+  if (!t && !ts) return null;
+  const status = triageStatus(t?.status) ?? triageStatus(ts);
+  const classification = validTriageClass(t?.classification);
+  if (!status && !classification) return null;
+  const evidence = normalizeTriageEvidence(t?.evidence);
+  const children = [];
+  if (Array.isArray(t?.children)) {
+    for (const child of t.children) {
+      const id = triageId(child);
+      if (id && !children.includes(id)) children.push(id);
+      if (children.length >= 20) break;
+    }
+  }
+  return {
+    classification,
+    status,
+    resolution: resolutionFromStatus(status),
+    attempt: triageInt(t?.attempt),
+    maxAttempts: triageInt(t?.max_attempts ?? t?.maxAttempts),
+    nextAttemptAt: isoOrNull(t?.next_attempt_at ?? t?.nextAttemptAt),
+    sourceCardId: triageId(t?.source_card_id ?? t?.sourceCardId) ?? evidence?.sourceCardId ?? null,
+    children,
+    evidence,
+    reason: t?.reason != null ? shortTriageText(String(t.reason), 200) : null,
+    auditRef: t?.audit_ref != null
+      ? shortTriageText(String(t.audit_ref), 200)
+      : (t?.auditRef != null ? shortTriageText(String(t.auditRef), 200) : null),
+  };
+}
+
+// Reads a fixed safe basename artifact without following symlinks; missing,
+// non-regular, oversized (>2 MiB) or unreadable files yield null.
+async function safeReadArtifactText(path, maxBytes) {
+  try {
+    const info = await lstat(path);
+    if (!info || info.isSymbolicLink() || !info.isFile()) return null;
+    if (info.size > maxBytes) return null;
+    return await readFile(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function reportBaseParts(fileName, laneNames) {
   const fileNameLane = laneFromFileName(fileName, laneNames);
   const withoutExt = fileName.replace(/\.(json|md)$/i, '');
   const baseId = fileNameLane && withoutExt.startsWith(`${fileNameLane}-`)
     ? withoutExt.slice(fileNameLane.length + 1)
     : withoutExt;
+  return { fileNameLane, baseId };
+}
+
+// Builds one legacy failure candidate from a report JSON plus its optional
+// triage block. Returns null when the report is neither a legacy failure nor
+// triage-marked.
+function buildReportCandidate(raw, fileName, laneNames) {
+  if (!isPlainObject(raw)) return null;
+  const stateKind = classifyFailure(raw.state);
+  const outcomeKind = classifyFailure(raw.outcome);
+  const legacyKind = stateKind ?? outcomeKind;
+  const block = extractTriageBlock(raw);
+  if (!legacyKind && !(block && block.classification)) return null;
+  let kind = legacyKind;
+  if (block && block.classification) kind = kindFromClassification(block.classification, legacyKind);
+  const { fileNameLane, baseId } = reportBaseParts(fileName, laneNames);
   const cardId = String(raw.id ?? raw.card_id ?? baseId);
-  const reasonRaw = stateKind ? raw.state : raw.outcome;
+  let reason;
+  if (legacyKind) {
+    reason = String(stateKind ? raw.state : raw.outcome);
+  } else {
+    reason = shortTriageText(
+      block?.reason ?? raw.triage_state ?? raw.state ?? raw.outcome ?? block?.classification ?? kind,
+      300
+    ) ?? String(kind);
+  }
   return {
-    id: cardId,
-    cardId,
-    title: redact(String(raw.title ?? cardId)),
-    lane: entryLane(raw.lane, fileNameLane, laneNames),
-    kind,
-    reason: String(reasonRaw ?? kind),
-    source: 'report',
-    occurredAt: raw.updated_at ?? raw.finished_at ?? raw.started_at ?? null,
-    project: projectFromDirectory(raw.directory, raw.project),
-    reportFile: fileName,
+    entry: {
+      id: cardId,
+      cardId,
+      title: redact(String(raw.title ?? cardId)),
+      lane: entryLane(raw.lane, fileNameLane, laneNames),
+      kind,
+      reason,
+      source: 'report',
+      occurredAt: raw.updated_at ?? raw.finished_at ?? raw.started_at ?? null,
+      project: projectFromDirectory(raw.directory, raw.project),
+      reportFile: fileName,
+    },
+    block,
   };
 }
 
-function outboxFailureEntries(raw, spec, laneNames) {
-  if (!raw || typeof raw !== 'object') return [];
-  const entries = [];
+function buildOutboxCandidates(raw, spec, laneNames) {
+  const candidates = [];
+  const doneIds = [];
+  if (!isPlainObject(raw)) return { candidates, doneIds };
   const lane = entryLane(raw.lane, spec.lane, laneNames);
-  const push = (entry) => {
+  const push = (entry, block) => {
     if (!entry.kind) return;
-    entries.push({
-      id: entry.cardId,
-      cardId: entry.cardId,
-      title: redact(String(entry.title || entry.cardId)),
-      lane: entryLane(entry.lane, lane, laneNames),
-      kind: entry.kind,
-      reason: String(entry.reason),
-      source: 'outbox',
-      occurredAt: entry.occurredAt ?? raw.updated_at ?? raw.updatedAt ?? null,
-      project: projectFromDirectory(raw.directory, entry.project ?? raw.project),
-      reportFile: spec.file,
+    candidates.push({
+      entry: {
+        id: entry.cardId,
+        cardId: entry.cardId,
+        title: redact(String(entry.title || entry.cardId)),
+        lane: entryLane(entry.lane, lane, laneNames),
+        kind: entry.kind,
+        reason: String(entry.reason),
+        source: 'outbox',
+        occurredAt: entry.occurredAt ?? raw.updated_at ?? raw.updatedAt ?? null,
+        project: projectFromDirectory(raw.directory, entry.project ?? raw.project),
+        reportFile: spec.file,
+      },
+      block,
     });
   };
   if (spec.kind === 'current') {
-    const kind = classifyFailure(raw.state) ?? classifyFailure(raw.outcome) ?? classifyFailure(raw.error);
-    if (kind) {
+    const stateKind = classifyFailure(raw.state);
+    const outcomeKind = classifyFailure(raw.outcome);
+    const errorKind = classifyFailure(raw.error);
+    const legacyKind = stateKind ?? outcomeKind ?? errorKind;
+    const block = extractTriageBlock(raw);
+    let kind = legacyKind;
+    if (block && block.classification) kind = kindFromClassification(block.classification, legacyKind);
+    if (kind && (legacyKind || (block && block.classification))) {
       const cardId = String(raw.id ?? raw.card_id ?? spec.file);
+      const reason = legacyKind
+        ? (stateKind ? raw.state : outcomeKind ? raw.outcome : raw.error)
+        : (shortTriageText(
+          block?.reason ?? raw.triage_state ?? raw.state ?? raw.outcome ?? raw.error ?? block?.classification ?? kind,
+          300
+        ) ?? String(kind));
       push({
         cardId,
         title: raw.title ?? cardId,
         kind,
-        reason: classifyFailure(raw.state) ? raw.state : classifyFailure(raw.outcome) ? raw.outcome : raw.error,
+        reason,
         occurredAt: raw.finished_at ?? raw.updated_at ?? raw.started_at ?? null,
-      });
+      }, block);
+    } else if (!legacyKind) {
+      const st = typeof raw.state === 'string' ? raw.state.trim().toLowerCase() : '';
+      const oc = typeof raw.outcome === 'string' ? raw.outcome.trim().toLowerCase() : '';
+      if (TRIAGE_DONE_RE.test(st) || TRIAGE_DONE_RE.test(oc)) doneIds.push(String(raw.id ?? raw.card_id ?? spec.file));
     }
   } else {
     const queueKind = classifyFailure(raw.state) ?? classifyFailure(raw.outcome);
     if (queueKind) {
       const queueId = String(raw.id ?? raw.queue_id ?? spec.file);
-      push({ cardId: queueId, title: raw.title ?? queueId, kind: queueKind, reason: raw.state ?? raw.outcome });
+      push({ cardId: queueId, title: raw.title ?? queueId, kind: queueKind, reason: raw.state ?? raw.outcome }, null);
     }
     const results = Array.isArray(raw.results) ? raw.results : [];
     for (const item of results) {
-      if (!item || typeof item !== 'object') continue;
-      const kind = classifyFailure(item.state) ?? classifyFailure(item.outcome) ?? classifyFailure(item.error);
-      if (!kind) continue;
+      if (!isPlainObject(item)) continue;
+      const stateKind = classifyFailure(item.state);
+      const outcomeKind = classifyFailure(item.outcome);
+      const errorKind = classifyFailure(item.error);
+      const legacyKind = stateKind ?? outcomeKind ?? errorKind;
+      const block = extractTriageBlock(item);
+      let kind = legacyKind;
+      if (block && block.classification) kind = kindFromClassification(block.classification, legacyKind);
+      if (!kind || (!legacyKind && !(block && block.classification))) continue;
       const cardId = String(item.id ?? item.card_id ?? item.cardId ?? item.title ?? '');
       if (!cardId) continue;
+      const reason = legacyKind
+        ? (stateKind ? item.state : outcomeKind ? item.outcome : item.error)
+        : (shortTriageText(
+          block?.reason ?? item.triage_state ?? item.state ?? item.outcome ?? item.error ?? block?.classification ?? kind,
+          300
+        ) ?? String(kind));
       push({
         cardId,
         title: item.title ?? cardId,
         kind,
-        reason: classifyFailure(item.state) ? item.state : classifyFailure(item.outcome) ? item.outcome : item.error,
+        reason,
         occurredAt: item.finished_at ?? item.updated_at ?? item.updatedAt ?? null,
-      });
+      }, block);
     }
   }
-  return entries;
+  return { candidates, doneIds };
+}
+
+async function readTriageAudit(queueDir, laneNames) {
+  const byCard = new Map();
+  const childrenBySource = new Map();
+  const text = await safeReadArtifactText(join(queueDir, TRIAGE_AUDIT_FILE), TRIAGE_MAX_BYTES);
+  if (text == null) return { byCard, childrenBySource };
+  const perCard = new Map();
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isPlainObject(parsed)) continue;
+    const cardId = triageId(parsed.card_id);
+    if (!cardId) continue;
+    const event = typeof parsed.event === 'string' && parsed.event.trim()
+      ? shortTriageText(parsed.event, 60)
+      : null;
+    if (!event) continue;
+    const status = triageStatus(parsed.status);
+    const evidence = normalizeTriageEvidence(parsed.evidence);
+    const entry = {
+      at: isoOrNull(parsed.at),
+      event,
+      status,
+      classification: validTriageClass(parsed.classification),
+      attempt: triageInt(parsed.attempt, { min: 0 }),
+      sourceCardId: triageId(parsed.source_card_id),
+      lane: laneOrNull(typeof parsed.lane === 'string' ? parsed.lane : null, laneNames),
+      reason: parsed.reason != null ? shortTriageText(String(parsed.reason), 200) : null,
+      evidence,
+      auditRef: parsed.ref != null
+        ? shortTriageText(String(parsed.ref), 200)
+        : (parsed.audit_ref != null
+          ? shortTriageText(String(parsed.audit_ref), 200)
+          : (evidence?.auditRef ?? null)),
+      resolution: resolutionFromStatus(status) ?? resolutionFromEvent(event),
+    };
+    if (!perCard.has(cardId)) perCard.set(cardId, []);
+    perCard.get(cardId).push(entry);
+    if (event === 'split-child' && entry.sourceCardId && entry.sourceCardId !== cardId) {
+      if (!childrenBySource.has(entry.sourceCardId)) childrenBySource.set(entry.sourceCardId, new Set());
+      childrenBySource.get(entry.sourceCardId).add(cardId);
+    }
+  }
+  for (const [cardId, events] of perCard) {
+    events.sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
+    const last = events[events.length - 1];
+    const pick = (field) => {
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const v = events[i][field];
+        if (v !== null && v !== undefined) return v;
+      }
+      return null;
+    };
+    const pickEvidence = (field) => {
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const v = events[i].evidence?.[field];
+        if (v !== null && v !== undefined) return v;
+      }
+      return null;
+    };
+    const resolution = pick('resolution');
+    const children = Array.from(childrenBySource.get(cardId) ?? []).slice(0, 20);
+    let evidence = null;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].evidence) {
+        evidence = events[i].evidence;
+        break;
+      }
+    }
+    byCard.set(cardId, {
+      hasTriage: true,
+      classification: pick('classification'),
+      resolution,
+      attempt: pick('attempt') ?? pickEvidence('attempts'),
+      maxAttempts: pickEvidence('maxAttempts'),
+      nextAttemptAt: resolution === 'retrying' ? pickEvidence('nextAttemptAt') : null,
+      sourceCardId: pick('sourceCardId'),
+      children,
+      evidence,
+      reason: pick('reason'),
+      lane: pick('lane'),
+      title: null,
+      occurredAt: last.at ?? null,
+      auditRef: pick('auditRef'),
+      sourceKind: 'audit',
+      reportFile: TRIAGE_AUDIT_FILE,
+      project: null,
+      auditCount: events.length + children.length,
+      lastEvent: last.event,
+      lastAt: last.at ?? null,
+    });
+  }
+  // Split children whose parent has no own audit line still surface the
+  // parent as a split failure.
+  for (const [sourceId, childSet] of childrenBySource) {
+    if (byCard.has(sourceId)) continue;
+    const childIds = Array.from(childSet).slice(0, 20);
+    const events = perCard.get(childIds[0]) ?? [];
+    const last = events[events.length - 1] ?? null;
+    byCard.set(sourceId, {
+      hasTriage: true,
+      classification: 'budget',
+      resolution: 'split',
+      attempt: last?.attempt ?? null,
+      maxAttempts: null,
+      nextAttemptAt: null,
+      sourceCardId: sourceId,
+      children: childIds,
+      evidence: last?.evidence ?? null,
+      reason: 'budget-split',
+      lane: last?.lane ?? null,
+      title: null,
+      occurredAt: last?.at ?? null,
+      auditRef: last?.auditRef ?? null,
+      sourceKind: 'audit',
+      reportFile: TRIAGE_AUDIT_FILE,
+      project: null,
+      auditCount: childIds.length,
+      lastEvent: 'split-child',
+      lastAt: last?.at ?? null,
+    });
+  }
+  return { byCard, childrenBySource };
+}
+
+async function readTriageNeedsMe(queueDir, laneNames) {
+  const out = new Map();
+  const text = await safeReadArtifactText(join(queueDir, TRIAGE_NEEDS_ME_FILE), TRIAGE_MAX_BYTES);
+  if (text == null) return out;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return out;
+  }
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.items)) return out;
+  for (const item of parsed.items) {
+    if (!isPlainObject(item)) continue;
+    const id = triageId(item.id) ?? triageId(item.card_id);
+    if (!id) continue;
+    if (item.status !== undefined && item.status !== null && String(item.status).trim().toLowerCase() !== 'parked') continue;
+    const evidence = normalizeTriageEvidence(item.evidence);
+    const classification = validTriageClass(item.classification) ?? evidence?.classification ?? 'error';
+    const lane = laneOrNull(typeof item.lane === 'string' ? item.lane : null, laneNames);
+    const rawEvidence = isPlainObject(item.evidence) ? item.evidence : null;
+    const sourceCardId = triageId(item.source_card_id) ?? evidence?.sourceCardId ?? triageId(rawEvidence?.source_card_id) ?? null;
+    const entry = {
+      hasTriage: true,
+      classification,
+      resolution: 'parked',
+      attempt: evidence?.attempts ?? triageInt(item.attempts),
+      maxAttempts: evidence?.maxAttempts ?? triageInt(item.max_attempts ?? item.maxAttempts),
+      nextAttemptAt: evidence?.nextAttemptAt ?? null,
+      sourceCardId: sourceCardId ?? null,
+      children: [],
+      evidence,
+      reason: item.reason != null ? shortTriageText(String(item.reason), 200) : classification,
+      lane,
+      title: item.title != null ? shortTriageText(String(item.title), 200) : id,
+      occurredAt: isoOrNull(item.parked_at ?? item.updated_at ?? item.updatedAt),
+      auditRef: item.audit_ref != null
+        ? shortTriageText(String(item.audit_ref), 200)
+        : (evidence?.auditRef ?? null),
+      sourceKind: 'needs-me',
+      reportFile: TRIAGE_NEEDS_ME_FILE,
+      project: null,
+    };
+    const existing = out.get(id);
+    if (!existing || String(entry.occurredAt ?? '') >= String(existing.occurredAt ?? '')) out.set(id, entry);
+  }
+  return out;
+}
+
+function triageFromBlock(block, entry) {
+  return {
+    hasTriage: true,
+    classification: block.classification ?? null,
+    resolution: block.resolution ?? null,
+    attempt: block.attempt ?? null,
+    maxAttempts: block.maxAttempts ?? null,
+    nextAttemptAt: block.nextAttemptAt ?? null,
+    sourceCardId: block.sourceCardId ?? null,
+    children: Array.isArray(block.children) ? [...block.children] : [],
+    evidence: block.evidence ?? null,
+    reason: block.reason ?? null,
+    lane: entry.lane ?? null,
+    title: entry.title ?? null,
+    occurredAt: entry.occurredAt ?? null,
+    auditRef: block.auditRef ?? block.evidence?.auditRef ?? null,
+    sourceKind: entry.source ?? 'report',
+    reportFile: entry.reportFile ?? null,
+    project: entry.project ?? null,
+  };
+}
+
+const TRIAGE_PATCH_FIELDS = [
+  'classification', 'resolution', 'attempt', 'maxAttempts', 'nextAttemptAt',
+  'sourceCardId', 'evidence', 'reason', 'lane', 'title', 'occurredAt',
+  'auditRef', 'sourceKind', 'reportFile', 'project',
+];
+
+function mergeTriageEntry(existing, patch) {
+  if (!existing) {
+    return {
+      ...patch,
+      children: Array.isArray(patch.children) ? [...patch.children] : [],
+      auditCount: patch.auditCount ?? 0,
+      lastEvent: patch.lastEvent ?? null,
+      lastAt: patch.lastAt ?? null,
+    };
+  }
+  const out = { ...existing, children: Array.isArray(existing.children) ? [...existing.children] : [] };
+  for (const field of TRIAGE_PATCH_FIELDS) {
+    const v = patch[field];
+    if (v !== null && v !== undefined) out[field] = v;
+  }
+  if (Array.isArray(patch.children) && patch.children.length > 0) {
+    const merged = new Set([...out.children, ...patch.children]);
+    out.children = Array.from(merged).slice(0, 20);
+  }
+  if (patch.auditCount !== undefined && patch.auditCount !== null) {
+    out.auditCount = existing.auditCount ?? patch.auditCount;
+  }
+  out.lastEvent = existing.lastEvent ?? patch.lastEvent ?? null;
+  out.lastAt = existing.lastAt ?? patch.lastAt ?? null;
+  return out;
+}
+
+function buildShortEvidence(tri) {
+  const ev = isPlainObject(tri.evidence) ? tri.evidence : {};
+  const classification = tri.classification ?? ev.classification ?? null;
+  const attempts = tri.attempt ?? ev.attempts ?? null;
+  const maxAttempts = tri.maxAttempts ?? ev.maxAttempts ?? null;
+  const errors = Array.isArray(ev.errors)
+    ? ev.errors.slice(0, 3).map((e) => shortTriageText(e, 200)).filter(Boolean)
+    : [];
+  const fallbackError = tri.reason ?? (errors.length > 0 ? errors[errors.length - 1] : null);
+  const lastError = ev.lastError
+    ? shortTriageText(ev.lastError, 200)
+    : (fallbackError ? shortTriageText(fallbackError, 200) : null);
+  return {
+    classification,
+    attempts,
+    maxAttempts,
+    errors,
+    lastError,
+    lastState: ev.lastState ? shortTriageText(ev.lastState, 80) : null,
+    reason: tri.reason ? shortTriageText(tri.reason, 200) : null,
+    auditRef: tri.auditRef ? shortTriageText(tri.auditRef, 200) : (ev.auditRef ?? null),
+    nextAttemptAt: tri.nextAttemptAt ?? null,
+  };
+}
+
+function applyTriageToEntry(entry, tri) {
+  const out = { ...entry };
+  if (tri.classification) {
+    const mapped = kindFromClassification(tri.classification, out.kind);
+    if (mapped) out.kind = mapped;
+  }
+  out.classification = tri.classification ?? null;
+  out.resolution = tri.resolution ?? null;
+  out.attempt = tri.attempt ?? tri.evidence?.attempts ?? null;
+  out.maxAttempts = tri.maxAttempts ?? tri.evidence?.maxAttempts ?? null;
+  out.nextAttemptAt = tri.nextAttemptAt ?? null;
+  out.sourceCardId = tri.sourceCardId ?? null;
+  out.children = Array.isArray(tri.children) ? [...tri.children] : [];
+  out.evidence = buildShortEvidence(tri);
+  out.auditEvents = {
+    count: tri.auditCount ?? 0,
+    lastEvent: tri.lastEvent ?? null,
+    lastAt: tri.lastAt ?? null,
+  };
+  return out;
+}
+
+function buildTriageOnlyEntry(id, tri) {
+  const kind = kindFromClassification(tri.classification, null) ?? 'error';
+  const reason = shortTriageText(
+    tri.reason ?? tri.evidence?.lastError ?? tri.classification ?? tri.resolution ?? 'failure',
+    300
+  ) ?? 'failure';
+  const source = tri.sourceKind === 'needs-me' ? 'needs-me' : 'audit';
+  const reportFile = tri.reportFile ?? (source === 'needs-me' ? TRIAGE_NEEDS_ME_FILE : TRIAGE_AUDIT_FILE);
+  const entry = {
+    id,
+    cardId: id,
+    title: shortTriageText(tri.title, 200) ?? id,
+    lane: tri.lane ?? null,
+    kind,
+    reason,
+    source,
+    occurredAt: tri.occurredAt ?? tri.lastAt ?? null,
+    project: tri.project ?? null,
+    reportFile,
+  };
+  return applyTriageToEntry(entry, tri);
 }
 
 function buildOutboxSpecs(laneDefs) {
@@ -341,30 +855,89 @@ function buildOutboxSpecs(laneDefs) {
 }
 
 async function collectFailures(queueDir, reportFiles, laneDefs, laneNames) {
-  const byId = new Map();
-  const keep = (entry) => {
+  const audit = await readTriageAudit(queueDir, laneNames);
+  const needsMe = await readTriageNeedsMe(queueDir, laneNames);
+  const doneIds = new Set();
+  const chosen = new Map();
+  const candidateScore = (entry) => (entry.source === 'report' ? 2 : 1) + (entry.lane ? 1 : 0);
+  const keepCandidate = (entry, block) => {
     if (!entry || !entry.id) return;
-    const existing = byId.get(entry.id);
+    const existing = chosen.get(entry.id);
     if (!existing) {
-      byId.set(entry.id, entry);
+      chosen.set(entry.id, { entry, block: block ?? null });
       return;
     }
-    const existingScore = (existing.source === 'report' ? 2 : 1) + (existing.lane ? 1 : 0);
-    const nextScore = (entry.source === 'report' ? 2 : 1) + (entry.lane ? 1 : 0);
-    if (nextScore > existingScore) byId.set(entry.id, entry);
-    else if (nextScore === existingScore && String(entry.occurredAt ?? '') > String(existing.occurredAt ?? '')) {
-      byId.set(entry.id, entry);
+    const existingScore = candidateScore(existing.entry);
+    const nextScore = candidateScore(entry);
+    const newer = String(entry.occurredAt ?? '') > String(existing.entry.occurredAt ?? '');
+    if (nextScore > existingScore || (nextScore === existingScore && newer)) {
+      chosen.set(entry.id, { entry, block: block ?? existing.block ?? null });
+    } else if (block && !existing.block) {
+      existing.block = block;
     }
   };
   for (const name of reportFiles.filter((f) => f.endsWith('.json'))) {
     const raw = await readJson(join(queueDir, 'reports', name));
-    keep(reportFailureFromJson(raw, name, laneNames));
+    if (!isPlainObject(raw)) continue;
+    const { baseId } = reportBaseParts(name, laneNames);
+    if (!classifyFailure(raw.state) && !classifyFailure(raw.outcome)) {
+      const st = typeof raw.state === 'string' ? raw.state.trim().toLowerCase() : '';
+      const oc = typeof raw.outcome === 'string' ? raw.outcome.trim().toLowerCase() : '';
+      if (TRIAGE_DONE_RE.test(st) || TRIAGE_DONE_RE.test(oc)) {
+        doneIds.add(String(raw.id ?? raw.card_id ?? baseId));
+      }
+    }
+    const candidate = buildReportCandidate(raw, name, laneNames);
+    if (candidate) keepCandidate(candidate.entry, candidate.block);
   }
   for (const spec of buildOutboxSpecs(laneDefs)) {
     const raw = await readJson(join(queueDir, spec.file));
-    for (const entry of outboxFailureEntries(raw, spec, laneNames)) keep(entry);
+    const built = buildOutboxCandidates(raw, spec, laneNames);
+    for (const id of built.doneIds) doneIds.add(id);
+    for (const candidate of built.candidates) keepCandidate(candidate.entry, candidate.block);
   }
-  return Array.from(byId.values()).sort((a, b) =>
+
+  // Triage index precedence: audit events -> needs-me parked -> current
+  // report/outbox triage block (the live runner state wins for resolution).
+  const triageMap = new Map();
+  for (const [id, tri] of audit.byCard) triageMap.set(id, tri);
+  for (const [id, item] of needsMe) {
+    triageMap.set(id, mergeTriageEntry(triageMap.get(id), item));
+  }
+  for (const [id, picked] of chosen) {
+    if (!picked.block) continue;
+    const patch = triageFromBlock(picked.block, picked.entry);
+    triageMap.set(id, mergeTriageEntry(triageMap.get(id), patch));
+  }
+
+  const finalByKey = new Map();
+  const addFinal = (entry) => {
+    if (!entry || !entry.id) return;
+    const key = `${entry.id}|${entry.resolution ?? 'none'}`;
+    const existing = finalByKey.get(key);
+    if (!existing) {
+      finalByKey.set(key, entry);
+      return;
+    }
+    const score = (e) => (e.source === 'report' ? 2 : e.source === 'outbox' ? 1 : 0) + (e.lane ? 1 : 0);
+    const existingScore = score(existing);
+    const nextScore = score(entry);
+    if (nextScore > existingScore
+      || (nextScore === existingScore && String(entry.occurredAt ?? '') > String(existing.occurredAt ?? ''))) {
+      finalByKey.set(key, entry);
+    }
+  };
+  for (const [id, picked] of chosen) {
+    const tri = triageMap.get(id);
+    addFinal(tri ? applyTriageToEntry(picked.entry, tri) : picked.entry);
+  }
+  for (const [id, tri] of triageMap) {
+    if (chosen.has(id)) continue;
+    if (tri.sourceKind === 'audit' && doneIds.has(id)) continue;
+    if (!tri.classification && !tri.resolution) continue;
+    addFinal(buildTriageOnlyEntry(id, tri));
+  }
+  return Array.from(finalByKey.values()).sort((a, b) =>
     String(b.occurredAt ?? '').localeCompare(String(a.occurredAt ?? ''))
   );
 }
@@ -546,7 +1119,12 @@ export function deriveAlerts({ cards, counts, stopPresent, stop = null, silentMi
     if (card.status === 'parked') {
       alerts.push({ id: `needs-decision-${card.id}`, severity: 'warning', kind: 'needs-decision', cardId: card.id, lane: card.lane ?? null, message: `Needs decision: ${card.title}`, since: card.updatedAt ?? null });
     }
-    if (card.status === 'done' && card.verified !== true) {
+    const explicitlyUnverified =
+      card.verified === false ||
+      (card.verification &&
+        typeof card.verification === 'object' &&
+        card.verification.status === 'unverified');
+    if (card.status === 'done' && explicitlyUnverified) {
       alerts.push({ id: `unverified-${card.id}`, severity: 'warning', kind: 'unverified-done', cardId: card.id, lane: card.lane ?? null, message: `Done claimed without verification: ${card.title}`, since: card.updatedAt ?? null });
     }
     if (card.status === 'running' && card.lastActivityAt) {

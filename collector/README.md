@@ -127,3 +127,55 @@ Snapshot changes when (and only when) at least one valid host is configured:
 - Redaction extends the existing `redact()` (API keys/tokens/passwords,
   `Bearer ...`, `sk-...`, `ghp_...`, JWT, URL `user:pass@`); remote errors are
   capped at ~200 characters.
+
+## Failure triage state (read-only bridge artifacts)
+
+The collector surfaces the bridge's automatic failure triage state on
+`snapshot.failures[]`. Sources (all optional, fixed safe basenames in
+`queueDir`):
+
+- `failure-audit.jsonl` — append-only JSONL written by the bridge (one JSON
+  object per line: `{at, event, lane, card_id, source_card_id, classification,
+  attempt, status, reason, ref, evidence?}`). Missing/empty file, malformed
+  lines, non-regular files or files larger than **2 MiB** are ignored (zero
+  audit data). Symlinks are never followed.
+- `needs-me.json` — `{ items: [...] }` parked items; entries with an invalid
+  id or non-`parked` status are dropped, duplicates keep the first/newest.
+  Parked needs-me items appear as failures even without any report/outbox.
+- Existing report (`reports/<lane>-<card>.json`) and outbox JSON may carry a
+  `triage` block and/or `triage_state` (`retrying` | `requeued-split` |
+  `parked` | `requeued` | `stopped`); these are read as before.
+
+Additive fields attached to a failure entry **only when triage state is
+known** (no artifacts or disabled triage leaves entries identical to the
+legacy contract):
+
+| Field | Meaning |
+|---|---|
+| `classification` | `budget` \| `transient` \| `error` \| `decision` \| `null` |
+| `resolution` | `retrying` \| `requeued` \| `split` \| `parked` \| `null` |
+| `attempt` / `maxAttempts` | attempt counters from triage/evidence |
+| `nextAttemptAt` | ISO time of the next retry (only while `retrying`) |
+| `sourceCardId` | original failed card id (retry/split lineage) |
+| `children` | child card ids for a budget split (`[]` otherwise) |
+| `evidence` | short redacted object: `classification`, `attempts`, `maxAttempts`, `errors` (<=3, <=200 chars each), `lastError`, `lastState`, `reason`, `auditRef`, `nextAttemptAt` |
+| `auditEvents` | `{ count, lastEvent, lastAt }` from `failure-audit.jsonl` |
+
+Mapping rules:
+
+- `classification` drives the kind: `budget` -> `budget`, `decision` ->
+  `decision` (additive FailureKind), `error` -> `error`, `transient` ->
+  `failed`; entries without a classification keep the legacy
+  `classifyFailure` kind untouched.
+- Status/event -> `resolution`: `retrying`/`retried` -> `retrying`,
+  `requeued-split`/`split` -> `split`, `requeued`/`split-child` -> `requeued`,
+  `parked` -> `parked`.
+- Precedence: audit events -> needs-me parked -> current report/outbox
+  `triage` block (the live runner state wins for `resolution`). Duplicate
+  entries are deduped by card id + resolution.
+- `lane` is accepted only when it names a configured lane, else `null`.
+- Triage-only entries use `source: "needs-me"` (`reportFile: "needs-me.json"`)
+  or `source: "audit"` (`reportFile: "failure-audit.jsonl"`); audit-only cards
+  whose report/outbox is `done` are not resurrected as failures.
+- All triage-derived text (reason, evidence, errors, audit refs) is passed
+  through `redact()` and truncated; secrets and prompts never appear.
