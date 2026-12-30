@@ -11,7 +11,9 @@ outbox/state/report files that the Agent Deck collector reads (read-only).
 |---|---|
 | `queue-runner.mjs` | Runner: lanes, locks, STOP, budgets, reports, filters |
 | `queue-runner.config.example.json` | Example configuration (copy and edit) |
+| `dispatcher.mjs` | Optional task dispatcher (off by default): routes source queue cards into lanes |
 | `queue-runner.test.mjs` | Regression tests against a local stub API |
+| `dispatcher.test.mjs` | Dispatcher routing, safety and idempotency tests |
 
 ## Install
 
@@ -49,6 +51,7 @@ Environment variables override config values:
 | `AGENT_DECK_BRIDGE_MAX_CARD_PROMPT_CHARS` | `20000` | Reject prompts longer than this |
 | `AGENT_DECK_BRIDGE_MAX_LOG_CHARS` | `300` | Console line cap |
 | `AGENT_DECK_BRIDGE_MAX_ERROR_CHARS` | `500` | Report error cap |
+| `AGENT_DECK_BRIDGE_DISPATCHER_ENABLED` | unset (config) | `1`/`true` or `0`/`false` override for `dispatcher.enabled` |
 
 Secrets are read only from the password file and are never written to logs,
 reports, outbox files, state or config examples.
@@ -103,6 +106,49 @@ stays pending, is reported in `waiting-<lane>.json` and in the queue outbox
 `waiting` list (with the holding lane/card), and runs after the first
 finishes. Cards for unauthorized directories (or invalid cards) are rejected
 and written to `reports/<lane>-<id>.json`; they are never silently dropped.
+
+## Optional task dispatcher (off by default)
+
+`dispatcher.mjs` can move pending cards from a single source queue file into
+configured lane queues. It is **disabled by default**; when
+`dispatcher.enabled` is `false` or absent the dispatcher is never invoked and
+no dispatch queue file is read or written.
+
+```json
+{
+  "dispatcher": {
+    "enabled": false,
+    "sourceFile": "dispatch-queue.json",
+    "projectLanes": { "project-a": "main", "project-b": "side" }
+  }
+}
+```
+
+- `enabled` defaults to `false`; set `true` (or
+  `AGENT_DECK_BRIDGE_DISPATCHER_ENABLED=1`) to opt in.
+- `sourceFile` is a safe basename inside the bridge directory (default
+  `dispatch-queue.json`); unsafe names (`/`, `\`, `..`, absolute, drive
+  prefix) fall back to the default. Shape: `{ "cards": [ ... ] }`.
+- Routing: explicit `card.lane` when it names a configured lane, otherwise
+  `dispatcher.projectLanes[<basename of resolved card.directory>]`. Raw
+  `card.project` is never trusted. Unmapped or unknown target lanes are never
+  guessed: cards stay in the source file.
+- Only cards that pass `validateCard` (valid id, directory in
+  `allowedDirectories`, prompt within `maxCardPromptChars`) are dispatched; the
+  card object is appended unchanged (directory/prompt kept) to the target
+  lane's first queue file using an atomic temp-file + rename write, then
+  removed from the source queue atomically.
+- Idempotent: a card id already present in any configured lane queue (or
+  already dispatched in the same run) is skipped with `duplicate_id` and left
+  in the source file.
+- STOP: a global `STOP` skips all cards; a target lane `STOP` skips cards
+  routed to that lane while other lanes still dispatch. STOP files are never
+  deleted and stopped cards stay in the source file.
+- When enabled, the runner calls the dispatcher once per poll cycle before
+  reading lane queues. The returned summary carries only ids and reasons
+  (`dispatched: [ids]`, `skipped: [{ id, reason }]`, `counts`), never prompt
+  text. Reasons: `invalid_card`, `directory_not_allowed`, `no_lane_mapping`,
+  `unknown_lane`, `duplicate_id`, `stopped`, `target_is_source`.
 
 ## Budgets and token-saving filters
 

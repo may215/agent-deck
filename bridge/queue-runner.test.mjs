@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_CONFIG,
   DEFAULT_FILTERS,
   DEFAULT_LANES,
   LANES,
@@ -800,5 +801,113 @@ test('custom lane STOP stops only that lane; global STOP stops all configured la
     cleanup(dir2);
     cleanup(repoC);
     cleanup(repoD);
+  }
+});
+
+test('dispatcher config defaults to disabled in DEFAULT_CONFIG, loadConfig and the example config', () => {
+  assert.equal(DEFAULT_CONFIG.dispatcher.enabled, false);
+  const defaults = loadConfig({ AGENT_DECK_BRIDGE_DIR: '/tmp/agent-deck-dispatcher-default' }, ['node', 'queue-runner.mjs']);
+  assert.deepEqual(defaults.dispatcher, { enabled: false, sourceFile: 'dispatch-queue.json', projectLanes: {} });
+  const envOn = loadConfig({
+    AGENT_DECK_BRIDGE_DIR: '/tmp/agent-deck-dispatcher-default',
+    AGENT_DECK_BRIDGE_DISPATCHER_ENABLED: '1',
+  }, ['node', 'queue-runner.mjs']);
+  assert.equal(envOn.dispatcher.enabled, true);
+  const configPath = path.join(tempDir('agent-deck-dispatcher-cfg-'), 'config.json');
+  try {
+    writeJson(configPath, {
+      dispatcher: { enabled: true, sourceFile: 'dispatch-custom.json', projectLanes: { 'proj-a': 'side', '../bad': 'main' } },
+    });
+    const fromFile = loadConfig({ AGENT_DECK_BRIDGE_DIR: '/tmp/agent-deck-dispatcher-default', AGENT_DECK_BRIDGE_CONFIG: configPath }, ['node', 'queue-runner.mjs']);
+    assert.equal(fromFile.dispatcher.enabled, true);
+    assert.equal(fromFile.dispatcher.sourceFile, 'dispatch-custom.json');
+    assert.deepEqual(fromFile.dispatcher.projectLanes, { 'proj-a': 'side' });
+    const envOff = loadConfig({
+      AGENT_DECK_BRIDGE_DIR: '/tmp/agent-deck-dispatcher-default',
+      AGENT_DECK_BRIDGE_CONFIG: configPath,
+      AGENT_DECK_BRIDGE_DISPATCHER_ENABLED: '0',
+    }, ['node', 'queue-runner.mjs']);
+    assert.equal(envOff.dispatcher.enabled, false);
+  } finally {
+    cleanup(path.dirname(configPath));
+  }
+  const example = readJson(path.join(HERE, 'queue-runner.config.example.json'));
+  assert.ok(example.dispatcher && typeof example.dispatcher === 'object');
+  assert.equal(example.dispatcher.enabled, false);
+  assert.equal(example.dispatcher.sourceFile, 'dispatch-queue.json');
+  assert.deepEqual(example.dispatcher.projectLanes, {});
+});
+
+test('disabled dispatcher is never invoked: dispatch queue file is untouched and nothing is dispatched', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-dispatch-off-');
+  const stub = await startStub();
+  const sourcePath = path.join(dir, 'dispatch-queue.json');
+  const sourceCard = card('dispatch-off-card', repo, 200, { lane: 'main' });
+  const bridge = startBridge({ dir, base: stub.base, allowedDirs: [repo] });
+  try {
+    writeJson(sourcePath, { queue_id: 'q-dispatch-off', cards: [sourceCard] });
+    const beforeText = fs.readFileSync(sourcePath, 'utf8');
+    const beforeStat = fs.statSync(sourcePath);
+    await sleep(350);
+    assert.equal(fs.readFileSync(sourcePath, 'utf8'), beforeText);
+    assert.equal(fs.statSync(sourcePath).mtimeMs, beforeStat.mtimeMs);
+    assert.equal(fs.existsSync(path.join(dir, 'queue-main.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'queue-side.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'reports')), false);
+    assert.equal((await stub.stats()).created.length, 0);
+    assert.equal(bridge.output().includes('dispatcher'), false);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});
+
+test('enabled dispatcher routes source cards into lanes once per poll before lane queues are read', async () => {
+  const dir = setupWorkdir();
+  const repoMain = tempDir('agent-deck-repo-dispatch-main-');
+  const repoQa = tempDir('agent-deck-repo-dispatch-qa-');
+  const stub = await startStub();
+  const configPath = path.join(dir, 'config.json');
+  writeJson(configPath, {
+    lanes: ['main', 'side', 'qa'],
+    dispatcher: {
+      enabled: true,
+      sourceFile: 'dispatch-queue.json',
+      projectLanes: { [path.basename(repoMain)]: 'main', [path.basename(repoQa)]: 'qa' },
+    },
+  });
+  const bridge = startBridge({
+    dir,
+    base: stub.base,
+    allowedDirs: [repoMain, repoQa],
+    extraEnv: { AGENT_DECK_BRIDGE_CONFIG: configPath },
+  });
+  try {
+    const mainCard = card('dispatch-main-card', repoMain, 200);
+    const qaCard = card('dispatch-qa-card', repoQa, 200, { lane: 'qa' });
+    const unmappedCard = card('dispatch-unmapped-card', repoMain, 200, { lane: 'ghost' });
+    writeJson(path.join(dir, 'dispatch-queue.json'), {
+      queue_id: 'q-dispatch-integration',
+      cards: [mainCard, qaCard, unmappedCard],
+    });
+    const [mainReport, qaReport] = await Promise.all([
+      waitReport(dir, 'main', 'dispatch-main-card', ['done']),
+      waitReport(dir, 'qa', 'dispatch-qa-card', ['done']),
+    ]);
+    assert.equal(mainReport.lane, 'main');
+    assert.equal(qaReport.lane, 'qa');
+    const sourceAfter = readJson(path.join(dir, 'dispatch-queue.json'));
+    assert.deepEqual(sourceAfter.cards.map((c) => c.id), ['dispatch-unmapped-card']);
+    assert.deepEqual(readJson(path.join(dir, 'queue-qa.json')).cards.map((c) => c.id), ['dispatch-qa-card']);
+    assert.deepEqual(readJson(path.join(dir, 'queue-main.json')).cards.map((c) => c.id), ['dispatch-main-card']);
+    assert.equal(fs.existsSync(path.join(dir, 'queue-side.json')), false);
+    assert.match(bridge.output(), /dispatcher dispatched=2 skipped=1/);
+    assert.equal(bridge.output().includes('Regression test card'), false);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repoMain); cleanup(repoQa);
   }
 });

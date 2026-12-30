@@ -28,6 +28,7 @@ import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { dispatchPending, normalizeDispatcherConfig } from './dispatcher.mjs';
 
 export const MAX_SESSION_CONTEXT_TOKENS = 100000;
 export const DEFAULT_CARD_TOKEN_BUDGET = 250000;
@@ -56,6 +57,11 @@ export const DEFAULT_CONFIG = Object.freeze({
   minTimeoutMinutes: 1,
   maxTimeoutMinutes: 120,
   filters: DEFAULT_FILTERS,
+  dispatcher: Object.freeze({
+    enabled: false,
+    sourceFile: 'dispatch-queue.json',
+    projectLanes: Object.freeze({}),
+  }),
 });
 
 export const LANES = Object.freeze({
@@ -399,6 +405,7 @@ export function loadConfig(env = process.env, argv = process.argv) {
     maxTimeoutMinutes: positiveNumber(raw.maxTimeoutMinutes, DEFAULT_CONFIG.maxTimeoutMinutes, { min: 1, max: 120 }),
     filters,
     lanes: normalizeLanes(raw.lanes),
+    dispatcher: normalizeDispatcherConfig(raw.dispatcher, env),
   };
 }
 
@@ -923,11 +930,41 @@ async function tickLane(lane, state) {
   }
 }
 
+// Optional dispatcher hook (off by default). When config.dispatcher.enabled is
+// true, dispatchPending runs at most once per poll cycle across all lanes
+// before lane queues are read; when disabled it is never called.
+let dispatchChain = Promise.resolve();
+let lastDispatchAt = 0;
+function runDispatcherForCycle(config) {
+  const d = config?.dispatcher;
+  if (!d || d.enabled !== true) return Promise.resolve(null);
+  const windowMs = Math.max(10, Math.floor((config.pollMs || 5000) / 2));
+  const run = async () => {
+    const nowMs = Date.now();
+    if (nowMs - lastDispatchAt < windowMs) return null;
+    lastDispatchAt = nowMs;
+    try {
+      const summary = await dispatchPending({ config });
+      const dispatched = summary?.counts?.dispatched ?? 0;
+      const skipped = summary?.counts?.skipped ?? 0;
+      if (dispatched > 0 || skipped > 0) log(null, `dispatcher dispatched=${dispatched} skipped=${skipped}`);
+      return summary;
+    } catch (err) {
+      log(null, `dispatcher error: ${short(err, config.filters.maxErrorChars)}`);
+      return null;
+    }
+  };
+  const p = dispatchChain.then(run, run);
+  dispatchChain = p.catch(() => {});
+  return p;
+}
+
 async function laneLoop(lane, config) {
   const state = loadState(lane);
   log(lane.name, `lane started (queue=${lane.queueFiles.join('|')})`);
   while (true) {
     try {
+      await runDispatcherForCycle(config);
       await tickLane(lane, state);
     } catch (err) {
       log(lane.name, `lane tick error: ${short(err, config.filters.maxErrorChars)}`);
@@ -937,7 +974,11 @@ async function laneLoop(lane, config) {
 }
 
 export function startBridge(config = loadConfig()) {
-  const normalized = { ...config, lanes: normalizeLanes(config?.lanes) };
+  const normalized = {
+    ...config,
+    lanes: normalizeLanes(config?.lanes),
+    dispatcher: normalizeDispatcherConfig(config?.dispatcher, {}),
+  };
   ACTIVE = normalized;
   AUTH = null;
   if (!existsSync(normalized.passwordFile)) {
