@@ -18,13 +18,14 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -139,6 +140,60 @@ function copyLane(lane) {
   };
 }
 
+const LANE_FILE_FIELDS = [
+  'queueFiles',
+  'inboxFiles',
+  'outbox',
+  'mirrorOutbox',
+  'queueOutbox',
+  'mirrorQueueOutbox',
+  'state',
+  'legacyState',
+  'stop',
+];
+
+function laneFileNames(lane) {
+  const names = new Set();
+  for (const field of LANE_FILE_FIELDS) {
+    const value = lane[field];
+    if (Array.isArray(value)) {
+      for (const name of value) if (typeof name === 'string' && name) names.add(name);
+    } else if (typeof value === 'string' && value) {
+      names.add(value);
+    }
+  }
+  return names;
+}
+
+// Two lanes must never share queue/inbox/outbox/state/STOP files. Any field
+// whose file is claimed by another lane falls back to the lane's derived
+// defaults until every lane owns a disjoint file set.
+function resolveLaneFileCollisions(lanes) {
+  const baseFor = (name) => (LANES[name] ? copyLane(LANES[name]) : derivedLane(name));
+  const result = lanes.map(copyLane);
+  for (let pass = 0; pass < 5; pass += 1) {
+    const counts = new Map();
+    for (const lane of result) {
+      for (const name of laneFileNames(lane)) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    let changed = false;
+    for (const lane of result) {
+      const base = baseFor(lane.name);
+      for (const field of LANE_FILE_FIELDS) {
+        const value = lane[field];
+        const names = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+        if (!names.some((name) => (counts.get(name) || 0) > 1)) continue;
+        const fallback = base[field];
+        if (JSON.stringify(value) === JSON.stringify(fallback)) continue;
+        lane[field] = Array.isArray(fallback) ? [...fallback] : fallback;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return result;
+}
+
 // Accepts the config `lanes` array (or a config object carrying `lanes`) and
 // returns normalized lane definitions. Invalid names are ignored, duplicates
 // are dropped (first wins), unsafe file overrides fall back to derived
@@ -172,7 +227,7 @@ export function normalizeLanes(raw) {
       stop: safeBasename(src.stop) ?? base.stop,
     });
   }
-  return out.length > 0 ? out : DEFAULT_LANES.map(copyLane);
+  return resolveLaneFileCollisions(out.length > 0 ? out : DEFAULT_LANES.map(copyLane));
 }
 
 const SECRET_PATTERNS = [
@@ -307,6 +362,23 @@ function expandHome(value) {
   return value;
 }
 
+// Resolves relative/`..` segments and, when the path exists, the real path
+// (symlinks resolved). Used for allowed directories, card validation and
+// project identity so a symlink can never escape allowedDirectories.
+function resolvedPath(value) {
+  const resolved = resolve(expandHome(value));
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function projectFromDirectory(directory) {
+  if (typeof directory !== 'string' || !directory.trim()) return null;
+  return basename(resolvedPath(directory));
+}
+
 function readJsonFile(path) {
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
@@ -356,10 +428,10 @@ export function loadConfig(env = process.env, argv = process.argv) {
     : Array.isArray(raw.allowedDirectories)
       ? raw.allowedDirectories
       : [];
-  const allowedDirectories = allowedRaw
+  const allowedDirectories = [...new Set(allowedRaw
     .map((d) => (typeof d === 'string' ? d.trim() : ''))
     .filter(Boolean)
-    .map((d) => resolve(expandHome(d)));
+    .map((d) => resolvedPath(d)))];
 
   const pollMs = positiveNumber(pick('AGENT_DECK_BRIDGE_POLL_MS', raw.pollMs, DEFAULT_CONFIG.pollMs), DEFAULT_CONFIG.pollMs, { min: 20 });
   const cardPollMs = positiveNumber(pick('AGENT_DECK_BRIDGE_CARD_POLL_MS', raw.cardPollMs, DEFAULT_CONFIG.cardPollMs), DEFAULT_CONFIG.cardPollMs, { min: 20 });
@@ -477,8 +549,11 @@ export function validateCard(card, config = cfg()) {
   if (!card || typeof card !== 'object') return { ok: false, reason: 'invalid_card' };
   if (typeof card.id !== 'string' || !/^[a-z0-9][a-z0-9-]{2,60}$/.test(card.id)) return { ok: false, reason: 'invalid_id' };
   if (typeof card.directory !== 'string' || !card.directory) return { ok: false, reason: 'missing_directory' };
-  const directory = resolve(card.directory);
-  if (!config.allowedDirectories.includes(directory)) {
+  const directory = resolvedPath(card.directory);
+  const allowed = (Array.isArray(config.allowedDirectories) ? config.allowedDirectories : [])
+    .filter((d) => typeof d === 'string' && d.trim())
+    .map((d) => resolvedPath(d));
+  if (!allowed.includes(directory)) {
     return { ok: false, reason: 'directory_not_allowed', error: `directory not allowed: ${short(card.directory, 200)}` };
   }
   if (typeof card.prompt !== 'string' || card.prompt.length === 0 || card.prompt.length > config.maxCardPromptChars) {
@@ -638,7 +713,7 @@ function releaseFileLock(lock) {
 }
 function dirLockPath(directory) {
   const c = cfg();
-  const normalized = resolve(directory);
+  const normalized = resolvedPath(directory);
   const hash = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
   return join(c.dir, 'locks', `dir-${hash}.lock`);
 }
@@ -651,7 +726,7 @@ function acquireLaneLock(lane, card) {
 function acquireDirLock(lane, card) {
   const nowMs = Date.now();
   return acquireFileLock(dirLockPath(card.directory), {
-    kind: 'directory', directory: resolve(card.directory), lane: lane.name, card_id: card.id,
+    kind: 'directory', directory: resolvedPath(card.directory), lane: lane.name, card_id: card.id,
   }, nowMs);
 }
 
@@ -683,15 +758,17 @@ function rejectCard(card, lane, state, reason, error) {
   const c = cfg();
   const rawId = cardIdentity(card);
   const reportId = /^[a-z0-9][a-z0-9-]{0,80}$/.test(rawId) ? rawId : 'invalid-card';
+  const project = projectFromDirectory(card?.directory);
   if (rawId && !state.processed.includes(rawId)) {
     state.processed.push(rawId);
-    state.rejected.push({ id: rawId, reason, at: now() });
+    state.rejected.push({ id: rawId, reason, at: now(), project });
     saveState(lane, state);
   }
   const out = {
     id: rawId,
     title: card?.title != null ? short(card.title, c.filters.maxTitleChars) : null,
     lane: lane.name,
+    project,
     state: 'rejected',
     reason,
     error: error || (reason === 'directory_not_allowed'
@@ -723,6 +800,7 @@ async function runCard(card, lane) {
     title: short(card.title, c.filters.maxTitleChars),
     lane: lane.name,
     directory: card.directory,
+    project: projectFromDirectory(card.directory),
     state: 'creating-session',
     token_budget: effectiveBudget,
     session_context_ceiling: c.sessionContextCeiling,
@@ -813,6 +891,7 @@ async function runOne(card, lane, state) {
       title: card.title != null ? short(card.title, c.filters.maxTitleChars) : null,
       lane: lane.name,
       directory: card.directory,
+      project: projectFromDirectory(card.directory),
       state: 'failed',
       error: short(err, c.filters.maxErrorChars),
       updated_at: now(),
@@ -916,7 +995,8 @@ async function tickLane(lane, state) {
     writeWaiting(lane, [w]);
     const out = {
       id: card.id, title: short(card.title, cfg().filters.maxTitleChars), lane: lane.name,
-      directory: card.directory, state: 'waiting', reason: 'directory_locked',
+      directory: card.directory, project: projectFromDirectory(card.directory),
+      state: 'waiting', reason: 'directory_locked',
       blocked_by: w.blocked_by, updated_at: now(),
     };
     writeLaneOutbox(lane, out);

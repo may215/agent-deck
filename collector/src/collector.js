@@ -93,6 +93,63 @@ function copyLane(lane) {
   };
 }
 
+const LANE_FILE_FIELDS = [
+  'queueFiles',
+  'inboxFiles',
+  'outbox',
+  'mirrorOutbox',
+  'queueOutbox',
+  'mirrorQueueOutbox',
+  'state',
+  'legacyState',
+  'stop',
+];
+
+function laneFileNames(lane) {
+  const names = new Set();
+  for (const field of LANE_FILE_FIELDS) {
+    const value = lane[field];
+    if (Array.isArray(value)) {
+      for (const name of value) if (typeof name === 'string' && name) names.add(name);
+    } else if (typeof value === 'string' && value) {
+      names.add(value);
+    }
+  }
+  return names;
+}
+
+// Two lanes must never share queue/inbox/outbox/state/STOP files. Any field
+// whose file is claimed by another lane falls back to the lane's derived
+// defaults until every lane owns a disjoint file set.
+function resolveLaneFileCollisions(lanes) {
+  const baseFor = (name) => {
+    const base = DEFAULT_LANES.find((lane) => lane.name === name);
+    return base ? copyLane(base) : derivedLane(name);
+  };
+  const result = lanes.map(copyLane);
+  for (let pass = 0; pass < 5; pass += 1) {
+    const counts = new Map();
+    for (const lane of result) {
+      for (const name of laneFileNames(lane)) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    let changed = false;
+    for (const lane of result) {
+      const base = baseFor(lane.name);
+      for (const field of LANE_FILE_FIELDS) {
+        const value = lane[field];
+        const names = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+        if (!names.some((name) => (counts.get(name) || 0) > 1)) continue;
+        const fallback = base[field];
+        if (JSON.stringify(value) === JSON.stringify(fallback)) continue;
+        lane[field] = Array.isArray(fallback) ? [...fallback] : fallback;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return result;
+}
+
 // Accepts the lane config array (names or objects with safe file overrides),
 // a config object carrying `lanes`, or a single lane object. Invalid names
 // are dropped, duplicates keep the first entry, unsafe file overrides fall
@@ -128,7 +185,7 @@ export function normalizeLanes(raw) {
       stop: safeBasename(src.stop) ?? base.stop,
     });
   }
-  return out.length > 0 ? out : DEFAULT_LANES.map(copyLane);
+  return resolveLaneFileCollisions(out.length > 0 ? out : DEFAULT_LANES.map(copyLane));
 }
 
 export function classifyFailure(value) {
@@ -164,6 +221,14 @@ function entryLane(rawLane, fallback, laneNames) {
   return laneOrNull(fallback, laneNames);
 }
 
+// Project identity: a card/session directory string always wins (basename);
+// raw.project is only used when no directory is present, so raw.project can
+// never spoof another project.
+function projectFromDirectory(directory, fallbackProject) {
+  if (typeof directory === 'string' && directory.trim()) return basename(directory);
+  return fallbackProject ?? null;
+}
+
 function laneFromFileName(fileName, laneNames) {
   const byLength = [...laneNames].sort((a, b) => b.length - a.length);
   for (const lane of byLength) {
@@ -194,7 +259,7 @@ function reportFailureFromJson(raw, fileName, laneNames) {
     reason: String(reasonRaw ?? kind),
     source: 'report',
     occurredAt: raw.updated_at ?? raw.finished_at ?? raw.started_at ?? null,
-    project: raw.project ?? (typeof raw.directory === 'string' ? basename(raw.directory) : null),
+    project: projectFromDirectory(raw.directory, raw.project),
     reportFile: fileName,
   };
 }
@@ -214,7 +279,7 @@ function outboxFailureEntries(raw, spec, laneNames) {
       reason: String(entry.reason),
       source: 'outbox',
       occurredAt: entry.occurredAt ?? raw.updated_at ?? raw.updatedAt ?? null,
-      project: entry.project ?? (typeof raw.directory === 'string' ? basename(raw.directory) : null),
+      project: projectFromDirectory(raw.directory, entry.project ?? raw.project),
       reportFile: spec.file,
     });
   };
@@ -420,7 +485,7 @@ function normalizeSession(raw, active) {
     id: String(raw.id ?? ''),
     parentId: raw.parentId ?? null,
     title: raw.title ? redact(String(raw.title)) : null,
-    project: raw.project ?? (raw.location?.directory ? basename(raw.location.directory) : null),
+    project: projectFromDirectory(raw.location?.directory, raw.project),
     agent: raw.agent ?? null,
     model: modelLabel(raw.model),
     modelVariant: raw.model && typeof raw.model === 'object' ? (raw.model.variant ?? null) : null,
@@ -519,7 +584,7 @@ function normalizeCard(card, lane, laneNames) {
     title: redact(String(card.title ?? card.id ?? 'Untitled card')),
     prompt: card.prompt ? redact(String(card.prompt)) : card.prompt,
     report: card.report ? redact(String(card.report)) : null,
-    project: card.project ?? (typeof card.directory === 'string' ? basename(card.directory) : null),
+    project: projectFromDirectory(card.directory, card.project),
     model: modelLabel(card.model),
     modelSwitches: normalizeModelSwitches(card),
     budget: card.budget ?? (

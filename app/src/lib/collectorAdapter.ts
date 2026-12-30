@@ -93,12 +93,14 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
   const status = (['waiting', 'running', 'parked', 'done'].includes(String(raw.status))
     ? raw.status
     : 'waiting') as DeckCard['status'];
+  const hostId = typeof raw.hostId === 'string' && raw.hostId ? raw.hostId : undefined;
   return {
     id: String(raw.id ?? 'card'),
     title: String(raw.title ?? raw.id ?? 'Untitled card'),
     status,
-    project: (raw.project as string) ?? null,
+    project: typeof raw.project === 'string' ? raw.project : null,
     agent: (raw.agent as string) ?? null,
+    ...(hostId ? {hostId} : {}),
     model: (raw.model as string) ?? null,
     startedAt: (raw.startedAt as string) ?? null,
     elapsedMinutes: (raw.elapsedMinutes as number) ?? null,
@@ -154,7 +156,7 @@ function mapFailure(raw: Record<string, unknown>): CardFailure | null {
     reason: String(raw.reason ?? kind),
     source: raw.source === 'outbox' ? 'outbox' : 'report',
     occurredAt: (raw.occurredAt as string) ?? null,
-    project: (raw.project as string) ?? null,
+    project: typeof raw.project === 'string' ? raw.project : null,
     reportFile: (raw.reportFile as string) ?? null,
   };
 }
@@ -236,12 +238,14 @@ function mapSession(raw: Record<string, unknown>): AgentSession {
     ? (raw.tokens as Record<string, unknown>)
     : null;
   const status = raw.status === 'busy' || raw.status === 'error' ? raw.status : 'idle';
+  const hostId = typeof raw.hostId === 'string' && raw.hostId ? raw.hostId : undefined;
   return {
     id: String(raw.id ?? 'session'),
     parentId: (raw.parentId as string) ?? null,
     title: (raw.title as string) ?? null,
-    project: (raw.project as string) ?? null,
+    project: typeof raw.project === 'string' ? raw.project : null,
     agent: (raw.agent as string) ?? null,
+    ...(hostId ? {hostId} : {}),
     model: (raw.model as string) ?? null,
     modelVariant: (raw.modelVariant as string) ?? null,
     status,
