@@ -1,6 +1,7 @@
 # Agent Deck Queue Runner
 
-Generic two-lane OpenCode queue runner. Zero dependencies, Node.js 20+.
+Generic multi-lane OpenCode queue runner (1..N configured lanes, default
+`main` + `side`). Zero dependencies, Node.js 20+.
 It reads card queues, runs each card in an OpenCode session, and writes
 outbox/state/report files that the Agent Deck collector reads (read-only).
 
@@ -54,20 +55,54 @@ reports, outbox files, state or config examples.
 
 ## Lanes and files
 
-Two lanes run in parallel: `main` and `side`. Each has its own queue, inbox,
-outbox, queue outbox, state, lock, waiting report and STOP file.
+Lanes are configured with the JSON config `lanes` array (1..N lanes). When
+`lanes` is absent or invalid the default pair `main` and `side` runs with the
+exact legacy filenames, mirrors and state migration. Each lane has its own
+queue, inbox, outbox, queue outbox, state, lock, waiting report, STOP file and
+reports.
+
+`lanes` entries are either a lane name string or an object:
+
+```json
+{
+  "lanes": [
+    "main",
+    "side",
+    { "name": "qa", "outbox": "outbox-qa.json", "stop": "STOP-qa" }
+  ]
+}
+```
+
+Object fields: `name` (required) plus optional `queueFiles`, `inboxFiles`,
+`outbox`, `mirrorOutbox`, `queueOutbox`, `mirrorQueueOutbox`, `state`,
+`legacyState`, `stop`.
+
+- Lane names must match `/^[a-z0-9][a-z0-9_-]{0,30}$/`; invalid entries are
+  ignored and duplicate names are dropped (first wins).
+- File overrides must be safe basenames (no `/`, `\`, `..`, absolute paths or
+  drive prefixes); unsafe values are ignored. Lists keep their safe entries;
+  if none remain, the derived defaults are used.
+- Zero valid lanes falls back to the default `main`/`side` pair.
+- Derived defaults for a custom lane `<n>`: `queueFiles` `["queue-<n>.json"]`,
+  `inboxFiles` `["inbox-<n>.json"]`, `outbox` `outbox-<n>.json`,
+  `mirrorOutbox` `[]`, `queueOutbox` `queue-outbox-<n>.json`,
+  `mirrorQueueOutbox` `[]`, `state` `state-<n>.json`, `legacyState` `null`,
+  `stop` `STOP-<n>`.
+
+Default lanes keep the legacy files:
 
 | Lane | Queue files | Outbox | Queue outbox | State | STOP |
 |---|---|---|---|---|---|
 | `main` | `queue-main.json`, `queue.json` | `outbox-main.json`, `outbox.json` | `queue-outbox-main.json`, `queue-outbox.json` | `state-main.json` (migrates `bridge-state.json`) | `STOP-main` |
 | `side` | `queue-side.json` | `outbox-side.json` | `queue-outbox-side.json` | `state-side.json` | `STOP-side` |
 
-Global `STOP` stops both lanes. Lane STOP stops only that lane. STOP files are
-never deleted by the runner. Two lanes never run cards for the same directory
-at once: the second card stays pending, is reported in `waiting-<lane>.json`
-and in the queue outbox `waiting` list, and runs after the first finishes.
-Cards for unauthorized directories (or invalid cards) are rejected and written
-to `reports/<lane>-<id>.json`; they are never silently dropped.
+Global `STOP` stops all configured lanes. A lane STOP (for example `STOP-qa`
+or custom `stop`) stops only that lane. STOP files are never deleted by the
+runner. Lanes never run cards for the same directory at once: a waiting card
+stays pending, is reported in `waiting-<lane>.json` and in the queue outbox
+`waiting` list (with the holding lane/card), and runs after the first
+finishes. Cards for unauthorized directories (or invalid cards) are rejected
+and written to `reports/<lane>-<id>.json`; they are never silently dropped.
 
 ## Budgets and token-saving filters
 

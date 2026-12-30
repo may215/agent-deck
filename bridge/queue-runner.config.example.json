@@ -6,6 +6,22 @@
     "/path/to/project-a",
     "/path/to/project-b"
   ],
+  "lanes": [
+    "main",
+    "side",
+    {
+      "name": "qa",
+      "queueFiles": ["queue-qa.json"],
+      "inboxFiles": ["inbox-qa.json"],
+      "outbox": "outbox-qa.json",
+      "mirrorOutbox": [],
+      "queueOutbox": "queue-outbox-qa.json",
+      "mirrorQueueOutbox": [],
+      "state": "state-qa.json",
+      "legacyState": null,
+      "stop": "STOP-qa"
+    }
+  ],
   "pollMs": 5000,
   "cardPollMs": 10000,
   "idleGraceMs": 20000,

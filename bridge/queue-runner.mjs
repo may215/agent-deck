@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-// Generic two-lane OpenCode queue runner (zero dependencies, Node 20+).
+// Generic multi-lane OpenCode queue runner (zero dependencies, Node 20+).
 // Configuration comes from an optional JSON file plus environment overrides;
 // no personal paths, hostnames, tokens or secrets are stored in this file.
 //
-// Lanes: main / side. Each lane has its own queue, inbox, outbox, state, STOP
-// file and lock. A global STOP file stops both lanes. A card whose directory
-// is already in use waits and is reported; an unauthorized directory is
-// rejected and reported, never silently dropped. STOP files are never deleted.
+// Lanes: configurable 1..N lanes (`lanes` in the JSON config); absent/invalid
+// lanes fall back to the legacy `main` / `side` pair with exact legacy files.
+// Each lane has its own queue, inbox, outbox, state, STOP file and lock. A
+// global STOP file stops all configured lanes; a lane STOP stops only that
+// lane. A card whose directory is already in use waits and is reported; an
+// unauthorized directory is rejected and reported, never silently dropped.
+// STOP files are never deleted.
 //
 // Token discipline: cumulative card token budget is independent from the
 // session context ceiling (max 100K tokens). Console output and reports pass
@@ -81,7 +84,90 @@ export const LANES = Object.freeze({
     stop: 'STOP-side',
   }),
 });
-const LANE_LIST = Object.values(LANES);
+
+export const DEFAULT_LANES = Object.freeze([LANES.main, LANES.side]);
+
+const LANE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,30}$/;
+
+function safeBasename(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  if (!v || v.length > 200) return null;
+  if (v.includes('/') || v.includes('\\') || v.includes('..') || v.includes('\0')) return null;
+  if (/^[A-Za-z]:/.test(v)) return null;
+  return v;
+}
+
+function safeBasenameList(value, fallback) {
+  if (!Array.isArray(value)) return [...fallback];
+  const out = [];
+  for (const item of value) {
+    const safe = safeBasename(item);
+    if (safe && !out.includes(safe)) out.push(safe);
+  }
+  return out.length > 0 ? out : [...fallback];
+}
+
+function derivedLane(name) {
+  return {
+    name,
+    queueFiles: [`queue-${name}.json`],
+    inboxFiles: [`inbox-${name}.json`],
+    outbox: `outbox-${name}.json`,
+    mirrorOutbox: [],
+    queueOutbox: `queue-outbox-${name}.json`,
+    mirrorQueueOutbox: [],
+    state: `state-${name}.json`,
+    legacyState: null,
+    stop: `STOP-${name}`,
+  };
+}
+
+function copyLane(lane) {
+  return {
+    ...lane,
+    queueFiles: [...lane.queueFiles],
+    inboxFiles: [...lane.inboxFiles],
+    mirrorOutbox: [...lane.mirrorOutbox],
+    mirrorQueueOutbox: [...lane.mirrorQueueOutbox],
+  };
+}
+
+// Accepts the config `lanes` array (or a config object carrying `lanes`) and
+// returns normalized lane definitions. Invalid names are ignored, duplicates
+// are dropped (first wins), unsafe file overrides fall back to derived
+// defaults and zero valid lanes fall back to the legacy main/side pair.
+export function normalizeLanes(raw) {
+  let list = [];
+  if (Array.isArray(raw)) list = raw;
+  else if (raw && typeof raw === 'object' && Array.isArray(raw.lanes)) list = raw.lanes;
+  else if (raw && typeof raw === 'object' && typeof raw.name === 'string') list = [raw];
+
+  const out = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const src = typeof entry === 'string' ? {} : entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
+    if (!src) continue;
+    const name = typeof entry === 'string' ? entry : entry.name;
+    if (typeof name !== 'string' || !LANE_NAME_RE.test(name)) continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const base = LANES[name] ? copyLane(LANES[name]) : derivedLane(name);
+    out.push({
+      name,
+      queueFiles: safeBasenameList(src.queueFiles, base.queueFiles),
+      inboxFiles: safeBasenameList(src.inboxFiles, base.inboxFiles),
+      outbox: safeBasename(src.outbox) ?? base.outbox,
+      mirrorOutbox: safeBasenameList(src.mirrorOutbox, base.mirrorOutbox),
+      queueOutbox: safeBasename(src.queueOutbox) ?? base.queueOutbox,
+      mirrorQueueOutbox: safeBasenameList(src.mirrorQueueOutbox, base.mirrorQueueOutbox),
+      state: safeBasename(src.state) ?? base.state,
+      legacyState: src.legacyState === null ? null : safeBasename(src.legacyState) ?? base.legacyState,
+      stop: safeBasename(src.stop) ?? base.stop,
+    });
+  }
+  return out.length > 0 ? out : DEFAULT_LANES.map(copyLane);
+}
 
 const SECRET_PATTERNS = [
   /\b(sk-[A-Za-z0-9_-]{16,})\b/g,
@@ -312,6 +398,7 @@ export function loadConfig(env = process.env, argv = process.argv) {
     minTimeoutMinutes: positiveNumber(raw.minTimeoutMinutes, DEFAULT_CONFIG.minTimeoutMinutes, { min: 1, max: 120 }),
     maxTimeoutMinutes: positiveNumber(raw.maxTimeoutMinutes, DEFAULT_CONFIG.maxTimeoutMinutes, { min: 1, max: 120 }),
     filters,
+    lanes: normalizeLanes(raw.lanes),
   };
 }
 
@@ -850,14 +937,15 @@ async function laneLoop(lane, config) {
 }
 
 export function startBridge(config = loadConfig()) {
-  ACTIVE = config;
+  const normalized = { ...config, lanes: normalizeLanes(config?.lanes) };
+  ACTIVE = normalized;
   AUTH = null;
-  if (!existsSync(config.passwordFile)) {
+  if (!existsSync(normalized.passwordFile)) {
     throw new Error('password file not found (set AGENT_DECK_BRIDGE_PASSWORD_FILE)');
   }
-  mkdirSync(config.dir, { recursive: true });
-  console.log(`Agent Deck queue runner (lanes: ${LANE_LIST.map((l) => l.name).join(', ')}) ready (Ctrl+C to stop)...`);
-  return Promise.all(LANE_LIST.map((lane) => laneLoop(lane, config)));
+  mkdirSync(normalized.dir, { recursive: true });
+  console.log(`Agent Deck queue runner (lanes: ${normalized.lanes.map((l) => l.name).join(', ')}) ready (Ctrl+C to stop)...`);
+  return Promise.all(normalized.lanes.map((lane) => laneLoop(lane, normalized)));
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

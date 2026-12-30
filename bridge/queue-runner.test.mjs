@@ -1,4 +1,5 @@
-// Regression tests for the generic two-lane Agent Deck queue runner.
+// Regression tests for the generic multi-lane Agent Deck queue runner
+// (1..N configured lanes, default main/side).
 // Uses a temp bridge directory, temp allowed directories and a local stub HTTP API.
 // Never touches real repositories, real queue files, or secrets.
 import test from 'node:test';
@@ -11,11 +12,14 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_FILTERS,
+  DEFAULT_LANES,
+  LANES,
   MAX_SESSION_CONTEXT_TOKENS,
   evaluateLimits,
   extractTexts,
   filterTexts,
   loadConfig,
+  normalizeLanes,
   redactSecrets,
   sanitizeReport,
   short,
@@ -508,4 +512,293 @@ test('limits are independent, config clamps context ceiling to 100K and validate
   assert.equal(example.sessionContextCeiling, MAX_SESSION_CONTEXT_TOKENS);
   assert.equal('password' in example, false);
   assert.equal('token' in example, false);
+});
+
+test('default lanes stay backward compatible and the example config documents lanes', () => {
+  const defaults = normalizeLanes(undefined);
+  assert.deepEqual(defaults.map((l) => l.name), ['main', 'side']);
+  assert.deepEqual(defaults, DEFAULT_LANES);
+  assert.deepEqual(defaults[0], LANES.main);
+  assert.deepEqual(defaults[1], LANES.side);
+  assert.deepEqual(defaults[0].queueFiles, ['queue-main.json', 'queue.json']);
+  assert.deepEqual(defaults[0].inboxFiles, ['inbox-main.json', 'inbox.json']);
+  assert.equal(defaults[0].outbox, 'outbox-main.json');
+  assert.deepEqual(defaults[0].mirrorOutbox, ['outbox.json']);
+  assert.equal(defaults[0].queueOutbox, 'queue-outbox-main.json');
+  assert.deepEqual(defaults[0].mirrorQueueOutbox, ['queue-outbox.json']);
+  assert.equal(defaults[0].state, 'state-main.json');
+  assert.equal(defaults[0].legacyState, 'bridge-state.json');
+  assert.equal(defaults[0].stop, 'STOP-main');
+  assert.equal(defaults[1].outbox, 'outbox-side.json');
+  assert.equal(defaults[1].legacyState, null);
+  for (const bad of [null, 'nope', 42, {}, [], [null, {}, { name: 'Bad' }], ['../x']]) {
+    assert.deepEqual(normalizeLanes(bad).map((l) => l.name), ['main', 'side']);
+  }
+  const c = loadConfig({ AGENT_DECK_BRIDGE_DIR: '/tmp/agent-deck-no-write' }, ['node', 'queue-runner.mjs']);
+  assert.deepEqual(c.lanes.map((l) => l.name), ['main', 'side']);
+  const example = readJson(path.join(HERE, 'queue-runner.config.example.json'));
+  assert.ok(Array.isArray(example.lanes));
+  assert.ok(example.lanes.includes('main'));
+  assert.ok(example.lanes.includes('side'));
+  const fromExample = normalizeLanes(example.lanes);
+  assert.deepEqual(fromExample.map((l) => l.name), ['main', 'side', 'qa']);
+  assert.equal(fromExample[2].stop, 'STOP-qa');
+  assert.equal(fromExample[2].outbox, 'outbox-qa.json');
+});
+
+test('invalid and duplicate lane names are dropped; custom lanes get derived defaults', () => {
+  const lanes = normalizeLanes([
+    'Main', 'a/b', '../escape', '', 'x'.repeat(32), 'alpha', 'alpha', { name: 'beta' },
+    { name: 'alpha', outbox: 'second-alpha.json' },
+    { name: 'gamma-1', outbox: 'gamma.json' },
+    null, 7, [], { name: 'Bad_Name' },
+  ]);
+  assert.deepEqual(lanes.map((l) => l.name), ['alpha', 'beta', 'gamma-1']);
+  const beta = lanes.find((l) => l.name === 'beta');
+  assert.deepEqual(beta, {
+    name: 'beta',
+    queueFiles: ['queue-beta.json'],
+    inboxFiles: ['inbox-beta.json'],
+    outbox: 'outbox-beta.json',
+    mirrorOutbox: [],
+    queueOutbox: 'queue-outbox-beta.json',
+    mirrorQueueOutbox: [],
+    state: 'state-beta.json',
+    legacyState: null,
+    stop: 'STOP-beta',
+  });
+  assert.equal(lanes.find((l) => l.name === 'alpha').outbox, 'outbox-alpha.json');
+  assert.equal(lanes.find((l) => l.name === 'gamma-1').outbox, 'gamma.json');
+  assert.deepEqual(normalizeLanes(['a'.repeat(31)]).map((l) => l.name), ['a'.repeat(31)]);
+  assert.deepEqual(normalizeLanes(['a'.repeat(32)]).map((l) => l.name), ['main', 'side']);
+  assert.deepEqual(normalizeLanes({ lanes: ['alpha'] }).map((l) => l.name), ['alpha']);
+});
+
+test('unsafe lane file overrides fall back to derived defaults; safe ones are kept', () => {
+  const [qa] = normalizeLanes([{
+    name: 'qa',
+    queueFiles: ['../queue-evil.json', '/abs/queue.json', '..\\win.json', 'queue-qa.json', 'extra-qa.json'],
+    inboxFiles: ['/etc/passwd', '..'],
+    outbox: '../outbox.json',
+    mirrorOutbox: ['..\\evil.json', 'outbox-qa.json'],
+    queueOutbox: '/tmp/queue-outbox.json',
+    mirrorQueueOutbox: 'not-an-array',
+    state: 'state/sub.json',
+    legacyState: '../../bridge-state.json',
+    stop: 'STOP/qa',
+  }]);
+  assert.deepEqual(qa.queueFiles, ['queue-qa.json', 'extra-qa.json']);
+  assert.deepEqual(qa.inboxFiles, ['inbox-qa.json']);
+  assert.equal(qa.outbox, 'outbox-qa.json');
+  assert.deepEqual(qa.mirrorOutbox, ['outbox-qa.json']);
+  assert.equal(qa.queueOutbox, 'queue-outbox-qa.json');
+  assert.deepEqual(qa.mirrorQueueOutbox, []);
+  assert.equal(qa.state, 'state-qa.json');
+  assert.equal(qa.legacyState, null);
+  assert.equal(qa.stop, 'STOP-qa');
+
+  const allUnsafe = normalizeLanes([{
+    name: 'qa',
+    queueFiles: ['/a.json', '../b.json', 'c\\d.json'],
+    inboxFiles: 'queue-qa.json',
+    outbox: 'C:\\outbox.json',
+    queueOutbox: 'a/../b.json',
+    state: '...',
+    stop: '/STOP',
+  }])[0];
+  assert.deepEqual(allUnsafe.queueFiles, ['queue-qa.json']);
+  assert.deepEqual(allUnsafe.inboxFiles, ['inbox-qa.json']);
+  assert.equal(allUnsafe.outbox, 'outbox-qa.json');
+  assert.equal(allUnsafe.queueOutbox, 'queue-outbox-qa.json');
+  assert.equal(allUnsafe.state, 'state-qa.json');
+  assert.equal(allUnsafe.stop, 'STOP-qa');
+
+  const [mainLane, sideLane] = normalizeLanes([
+    { name: 'main', outbox: 'outbox-main-custom.json', queueFiles: ['queue-main.json'] },
+    { name: 'side', outbox: '../bad.json', stop: 'STOP-side-custom' },
+  ]);
+  assert.equal(mainLane.outbox, 'outbox-main-custom.json');
+  assert.deepEqual(mainLane.queueFiles, ['queue-main.json']);
+  assert.equal(mainLane.legacyState, 'bridge-state.json');
+  assert.equal(sideLane.outbox, 'outbox-side.json');
+  assert.equal(sideLane.stop, 'STOP-side-custom');
+  assert.deepEqual(sideLane.mirrorOutbox, []);
+});
+
+test('three configured lanes run in parallel with separate state, outbox, queue outbox and reports', async () => {
+  const dir = setupWorkdir();
+  const repos = [
+    tempDir('agent-deck-repo-3a-'),
+    tempDir('agent-deck-repo-3b-'),
+    tempDir('agent-deck-repo-3c-'),
+  ];
+  const stub = await startStub();
+  const configPath = path.join(dir, 'config.json');
+  writeJson(configPath, { lanes: ['main', 'side', 'qa'] });
+  const bridge = startBridge({
+    dir,
+    base: stub.base,
+    allowedDirs: repos,
+    extraEnv: { AGENT_DECK_BRIDGE_CONFIG: configPath },
+  });
+  try {
+    writeJson(path.join(dir, 'queue-main.json'), { queue_id: 'q-3-main', cards: [card('main-3lane', repos[0], 700)] });
+    writeJson(path.join(dir, 'queue-side.json'), { queue_id: 'q-3-side', cards: [card('side-3lane', repos[1], 700)] });
+    writeJson(path.join(dir, 'queue-qa.json'), { queue_id: 'q-3-qa', cards: [card('qa-3lane', repos[2], 700)] });
+    const [m, s, q] = await Promise.all([
+      waitReport(dir, 'main', 'main-3lane', ['done']),
+      waitReport(dir, 'side', 'side-3lane', ['done']),
+      waitReport(dir, 'qa', 'qa-3lane', ['done']),
+    ]);
+    assert.equal(m.lane, 'main');
+    assert.equal(s.lane, 'side');
+    assert.equal(q.lane, 'qa');
+    assert.equal(new Set([m.session_id, s.session_id, q.session_id]).size, 3);
+    const st = await stub.stats();
+    assert.ok(st.maxOverall >= 3, `expected 3 concurrent sessions, got ${st.maxOverall}`);
+    for (const lane of ['main', 'side', 'qa']) {
+      assert.ok(fs.existsSync(path.join(dir, `outbox-${lane}.json`)));
+      assert.ok(fs.existsSync(path.join(dir, `state-${lane}.json`)));
+      assert.ok(fs.existsSync(path.join(dir, 'reports', `${lane}-${lane}-3lane.json`)));
+      const queueOutbox = readJson(path.join(dir, `queue-outbox-${lane}.json`));
+      assert.deepEqual(queueOutbox.results.map((r) => r.id), [`${lane}-3lane`]);
+      assert.ok(readJson(path.join(dir, `state-${lane}.json`)).processed.includes(`${lane}-3lane`));
+    }
+    assert.equal(readJson(path.join(dir, 'outbox-qa.json')).lane, 'qa');
+    assert.match(bridge.output(), /lanes: main, side, qa/);
+    assert.match(bridge.output(), /\[qa\] card qa-3lane done/);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir);
+    for (const repo of repos) cleanup(repo);
+  }
+});
+
+test('custom lanes use derived files with separate outbox/reports and shared directory lock', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-custom-lock-');
+  const stub = await startStub();
+  const configPath = path.join(dir, 'config.json');
+  writeJson(configPath, { lanes: ['alpha', 'beta'] });
+  const bridge = startBridge({
+    dir,
+    base: stub.base,
+    allowedDirs: [repo],
+    extraEnv: { AGENT_DECK_BRIDGE_CONFIG: configPath },
+  });
+  try {
+    writeJson(path.join(dir, 'queue-alpha.json'), { queue_id: 'q-alpha-same', cards: [card('alpha-same-dir', repo, 900)] });
+    await waitFor(async () => (await stub.stats()).activeOverall === 1);
+    writeJson(path.join(dir, 'queue-beta.json'), { queue_id: 'q-beta-same', cards: [card('beta-same-dir', repo, 200)] });
+    const waitingSeen = await waitFor(() => {
+      const qo = readJson(path.join(dir, 'queue-outbox-beta.json'));
+      const wf = readJson(path.join(dir, 'waiting-beta.json'));
+      return (qo?.waiting || []).find((w) => w.id === 'beta-same-dir') ||
+        (wf?.waiting || []).find((w) => w.id === 'beta-same-dir') || null;
+    });
+    assert.equal(waitingSeen.reason, 'directory_locked');
+    assert.equal(waitingSeen.blocked_by.lane, 'alpha');
+    const betaStateDuring = readJson(path.join(dir, 'state-beta.json'));
+    assert.ok(!(betaStateDuring?.processed || []).includes('beta-same-dir'));
+    assert.equal(fs.existsSync(path.join(dir, 'reports', 'beta-beta-same-dir.json')), false);
+    const [alphaReport, betaReport] = await Promise.all([
+      waitReport(dir, 'alpha', 'alpha-same-dir', ['done']),
+      waitReport(dir, 'beta', 'beta-same-dir', ['done']),
+    ]);
+    assert.equal(alphaReport.lane, 'alpha');
+    assert.equal(betaReport.lane, 'beta');
+    const st = await stub.stats();
+    assert.equal(st.maxByDir[repo], 1, `same directory ran concurrently: ${JSON.stringify(st.maxByDir)}`);
+    assert.equal(readJson(path.join(dir, 'outbox-alpha.json')).lane, 'alpha');
+    assert.equal(readJson(path.join(dir, 'outbox-beta.json')).lane, 'beta');
+    assert.deepEqual(readJson(path.join(dir, 'queue-outbox-beta.json')).results.map((r) => r.id), ['beta-same-dir']);
+    assert.ok(readJson(path.join(dir, 'state-alpha.json')).processed.includes('alpha-same-dir'));
+    assert.ok(readJson(path.join(dir, 'state-beta.json')).processed.includes('beta-same-dir'));
+    assert.equal(fs.existsSync(path.join(dir, 'reports', 'alpha-alpha-same-dir.json')), true);
+    assert.equal(fs.existsSync(path.join(dir, 'reports', 'beta-beta-same-dir.json')), true);
+    assert.equal(fs.existsSync(path.join(dir, 'reports', 'alpha-same-dir.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'outbox-main.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'queue-outbox.json')), false);
+    assert.match(bridge.output(), /\[beta\] card beta-same-dir done/);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir);
+    cleanup(repo);
+  }
+});
+
+test('custom lane STOP stops only that lane; global STOP stops all configured lanes', async () => {
+  const dir = setupWorkdir();
+  const repoA = tempDir('agent-deck-repo-custom-stop-a-');
+  const repoB = tempDir('agent-deck-repo-custom-stop-b-');
+  const stub = await startStub();
+  const configPath = path.join(dir, 'config.json');
+  writeJson(configPath, { lanes: ['alpha', 'beta'] });
+  const bridge = startBridge({
+    dir,
+    base: stub.base,
+    allowedDirs: [repoA, repoB],
+    extraEnv: { AGENT_DECK_BRIDGE_CONFIG: configPath },
+  });
+  try {
+    writeJson(path.join(dir, 'queue-alpha.json'), { queue_id: 'q-alpha-stop', cards: [card('alpha-stop-card', repoA, 1500)] });
+    writeJson(path.join(dir, 'queue-beta.json'), { queue_id: 'q-beta-stop', cards: [card('beta-stop-card', repoB, 1500)] });
+    await waitFor(async () => (await stub.stats()).activeOverall === 2);
+    writeJson(path.join(dir, 'STOP-beta'), { reason: 'test custom lane stop' });
+    const betaReport = await waitReport(dir, 'beta', 'beta-stop-card', ['stopped']);
+    const alphaReport = await waitReport(dir, 'alpha', 'alpha-stop-card', ['done']);
+    assert.equal(betaReport.stop_reason, 'lane-stop');
+    assert.equal(alphaReport.state, 'done');
+    assert.equal(fs.existsSync(path.join(dir, 'STOP-beta')), true);
+    assert.equal(fs.existsSync(path.join(dir, 'STOP')), false);
+    await waitFor(() => {
+      const alphaSummary = readJson(path.join(dir, 'queue-outbox-alpha.json'));
+      const betaSummary = readJson(path.join(dir, 'queue-outbox-beta.json'));
+      return alphaSummary?.state === 'done' && betaSummary?.state === 'stopped';
+    });
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir);
+    cleanup(repoA);
+    cleanup(repoB);
+  }
+
+  const dir2 = setupWorkdir();
+  const repoC = tempDir('agent-deck-repo-custom-gstop-c-');
+  const repoD = tempDir('agent-deck-repo-custom-gstop-d-');
+  const stub2 = await startStub();
+  const configPath2 = path.join(dir2, 'config.json');
+  writeJson(configPath2, { lanes: ['alpha', 'beta'] });
+  const bridge2 = startBridge({
+    dir: dir2,
+    base: stub2.base,
+    allowedDirs: [repoC, repoD],
+    extraEnv: { AGENT_DECK_BRIDGE_CONFIG: configPath2 },
+  });
+  try {
+    writeJson(path.join(dir2, 'queue-alpha.json'), { queue_id: 'q-alpha-gstop', cards: [card('alpha-gstop-card', repoC, 1500)] });
+    writeJson(path.join(dir2, 'queue-beta.json'), { queue_id: 'q-beta-gstop', cards: [card('beta-gstop-card', repoD, 1500)] });
+    await waitFor(async () => (await stub2.stats()).activeOverall === 2);
+    writeJson(path.join(dir2, 'STOP'), { reason: 'test custom global stop' });
+    const [a, b] = await Promise.all([
+      waitReport(dir2, 'alpha', 'alpha-gstop-card', ['stopped']),
+      waitReport(dir2, 'beta', 'beta-gstop-card', ['stopped']),
+    ]);
+    assert.equal(a.stop_reason, 'global-stop');
+    assert.equal(b.stop_reason, 'global-stop');
+    assert.equal(fs.existsSync(path.join(dir2, 'STOP')), true);
+    await waitFor(() =>
+      readJson(path.join(dir2, 'queue-outbox-alpha.json'))?.state === 'stopped' &&
+      readJson(path.join(dir2, 'queue-outbox-beta.json'))?.state === 'stopped'
+    );
+  } finally {
+    await bridge2.stop();
+    await stub2.close();
+    cleanup(dir2);
+    cleanup(repoC);
+    cleanup(repoD);
+  }
 });
