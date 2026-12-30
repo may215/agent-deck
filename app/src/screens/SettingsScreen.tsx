@@ -38,6 +38,7 @@ import {
   exportPaletteJson,
   hexToRgba,
   parseImportedPaletteJson,
+  readableTextOnColor,
   parseImportedSettingsJson,
   type DeckSettings,
   type HeadingFontChoice,
@@ -841,8 +842,11 @@ export function SettingsScreen({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm leading-5 font-bold">{t.glassPreviewTitle}</span>
                 <span
-                  className="px-2.5 py-1 rounded-full text-[11px] font-bold text-white shrink-0"
-                  style={{backgroundColor: activeEditPalette.accentHex}}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0"
+                  style={{
+                    backgroundColor: activeEditPalette.accentHex,
+                    color: readableTextOnColor(activeEditPalette.accentHex),
+                  }}
                 >
                   {editingPaletteMode === 'dark' ? t.paletteModeDarkTag : t.paletteModeLightTag}
                 </span>
@@ -1886,7 +1890,7 @@ export function SettingsScreen({
           <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100">
             {t.messagingMatrixTitle}
           </h3>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto" tabIndex={0}>
             <table className="w-full text-[11px] border-collapse font-mono">
               <thead>
                 <tr className="border-b border-[var(--surface-divider)] text-slate-500 dark:text-slate-400">

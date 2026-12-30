@@ -70,9 +70,10 @@ interface StatusCapsuleProps {
   label: string;
   stale?: boolean;
   className?: string;
+  wrap?: boolean;
 }
 
-export function StatusCapsule({tone, label, stale = false, className = ''}: StatusCapsuleProps) {
+export function StatusCapsule({tone, label, stale = false, className = '', wrap = false}: StatusCapsuleProps) {
   const toneStyles: Record<
     CapsuleTone,
     {dot: string; text: string; Icon: React.ComponentType<{className?: string}>}
@@ -120,7 +121,8 @@ export function StatusCapsule({tone, label, stale = false, className = ''}: Stat
   return (
     <span
       className={[
-        'liquid-glass-capsule inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs leading-4 font-medium whitespace-nowrap shrink-0',
+        'liquid-glass-capsule inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs leading-4 font-medium',
+        wrap ? 'min-w-0 whitespace-normal text-start' : 'whitespace-nowrap shrink-0',
         text,
         className,
       ].join(' ')}
@@ -136,7 +138,7 @@ export function StatusCapsule({tone, label, stale = false, className = ''}: Stat
           .join(' ')}
       />
       <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span>{label}</span>
+      <span className="min-w-0">{label}</span>
     </span>
   );
 }

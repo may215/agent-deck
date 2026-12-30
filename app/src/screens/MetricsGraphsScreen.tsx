@@ -178,7 +178,7 @@ function AccessibleTableSection({
         )}
         <span>{title}</span>
       </button>
-      {open && <div className="mt-2 overflow-x-auto">{children}</div>}
+      {open && <div className="mt-2 overflow-x-auto" tabIndex={0}>{children}</div>}
     </div>
   );
 }
@@ -1011,7 +1011,7 @@ export function MetricsGraphsScreen({
             </p>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto" tabIndex={0}>
             <div className="min-w-[420px] flex flex-col gap-1.5">
               <div className="grid grid-cols-8 gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
                 <span />

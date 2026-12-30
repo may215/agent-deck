@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PALETTE_PRESETS,
+  computeContrastRatio,
   computeGlassSurfaceContrast,
   createDefaultSettings,
   exportFullSettingsJson,
@@ -9,6 +10,7 @@ import {
   loadPersistedSettings,
   parseImportedPaletteJson,
   parseImportedSettingsJson,
+  readableTextOnColor,
 } from '../src/config/settingsStore.ts';
 
 test('settings_store_contrast_checker_flags_low_contrast_body_text', () => {
@@ -22,6 +24,19 @@ test('settings_store_contrast_checker_flags_low_contrast_body_text', () => {
   assert.ok(computeGlassSurfaceContrast('#94A3B8', 'light') < 4.5);
   // Dark gray on dark glass (#334155 on #121636) triggers < 4.5 warning
   assert.ok(computeGlassSurfaceContrast('#334155', 'dark') < 4.5);
+});
+
+test('settings_store_readable_preview_badge_text_passes_wcag_aa_for_all_palette_presets', () => {
+  for (const [preset, modes] of Object.entries(PALETTE_PRESETS)) {
+    for (const [mode, palette] of Object.entries(modes)) {
+      const text = readableTextOnColor(palette.accentHex);
+      const ratio = computeContrastRatio(text, palette.accentHex);
+      assert.ok(
+        ratio >= 4.5,
+        `${preset}.${mode} badge ${text} on ${palette.accentHex} contrast ${ratio} is below 4.5`
+      );
+    }
+  }
 });
 
 test('settings_store_palette_and_settings_json_roundtrip_and_reset', () => {

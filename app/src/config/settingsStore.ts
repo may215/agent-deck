@@ -293,6 +293,14 @@ export function computeContrastRatio(fgHex: string, bgHex: string): number {
   return Number(((lighter + 0.05) / (darker + 0.05)).toFixed(2));
 }
 
+// Pick the WCAG-AA text color for an arbitrary accent/background color.
+export function readableTextOnColor(bgHex: string): '#FFFFFF' | '#000000' {
+  const normalized = normalizeHex(bgHex, '#4F46E5');
+  const white = computeContrastRatio('#FFFFFF', normalized);
+  const black = computeContrastRatio('#000000', normalized);
+  return white >= black ? '#FFFFFF' : '#000000';
+}
+
 // Effective backdrop-composited card glass surface in Light & Dark modes
 export function computeGlassSurfaceContrast(bodyTextHex: string, theme: ThemeMode): number {
   const glassBackdrop = theme === 'light' ? '#F8FAFF' : '#121636';

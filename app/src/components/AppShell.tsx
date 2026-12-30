@@ -227,7 +227,7 @@ export function AppShell({
                       className={[
                         'px-2 py-0.5 rounded-full text-[11px] font-mono font-bold tabular-nums shrink-0',
                         isActive
-                          ? 'bg-white/25 text-white'
+                          ? 'bg-indigo-800 text-white'
                           : 'bg-indigo-600 text-white',
                       ].join(' ')}
                     >

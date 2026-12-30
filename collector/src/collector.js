@@ -187,22 +187,42 @@ function cardIdFromResult(entry) {
 }
 
 // Merge read-only queue-outbox.json state for real two-lane bridge queues
-// whose queue.json cards carry no status field.
-export function applyOutboxStatuses(cards, outbox) {
+// whose queue.json cards carry no status field. The active card comes from the
+// lane current-outbox id when present, falling back to the first pending card.
+export function applyOutboxStatuses(cards, outbox, currentOutbox = null) {
   const results = Array.isArray(outbox?.results) ? outbox.results : [];
   const resultIds = results.map(cardIdFromResult).filter(Boolean);
   const hasRealIds = resultIds.some((id) => cards.some((c) => String(c.id ?? '') === id));
   const doneIds = hasRealIds ? new Set(resultIds) : new Set();
   const positionalDone = hasRealIds ? 0 : results.length;
+  const runningId =
+    currentOutbox && typeof currentOutbox === 'object'
+      ? String(currentOutbox.id ?? currentOutbox.card_id ?? '')
+      : '';
+  const isDone = (card, index) =>
+    Boolean(card.status) || doneIds.has(String(card.id ?? '')) || index < positionalDone;
+  const hasRunningId =
+    Boolean(runningId) &&
+    cards.some((card, index) => String(card.id ?? '') === runningId && !isDone(card, index));
   let runningAssigned = false;
   return cards.map((card, index) => {
     if (card.status) return card;
     if (doneIds.has(String(card.id ?? '')) || index < positionalDone) {
       return { ...card, status: 'done' };
     }
-    if (outbox?.state === 'running' && !runningAssigned) {
-      runningAssigned = true;
-      return { ...card, status: 'running' };
+    if (outbox?.state === 'running') {
+      const cardId = String(card.id ?? '');
+      if (hasRunningId) {
+        if (cardId === runningId && !runningAssigned) {
+          runningAssigned = true;
+          return { ...card, status: 'running' };
+        }
+        return { ...card, status: 'waiting' };
+      }
+      if (!runningAssigned) {
+        runningAssigned = true;
+        return { ...card, status: 'running' };
+      }
     }
     return { ...card, status: 'waiting' };
   });
@@ -366,7 +386,7 @@ async function readLane(queueDir, lane) {
     ?? (lane === 'main' ? await readJson(join(queueDir, 'outbox.json')) : null);
   const state = await readJson(join(queueDir, `state-${lane}.json`));
   const rawCards = Array.isArray(queue.cards) ? queue.cards : [];
-  const cards = applyOutboxStatuses(rawCards, outbox).map((card) => normalizeCard(card, lane));
+  const cards = applyOutboxStatuses(rawCards, outbox, currentOutbox).map((card) => normalizeCard(card, lane));
   return {
     cards,
     meta: {

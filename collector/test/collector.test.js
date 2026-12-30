@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer as createNetServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -255,6 +258,145 @@ test('failures from reports and outbox classify failed/budget/error with dedupe,
     assert.equal(byId['card-ok'], undefined);
     assert.equal(snap.failures[0].id, 'card-5');
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('current outbox id marks the actually running card, not the first pending card', () => {
+  const cards = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+  const fromCurrent = applyOutboxStatuses(
+    cards,
+    { state: 'running', results: [{ id: 'b' }] },
+    { id: 'd', state: 'running' }
+  );
+  assert.deepEqual(
+    fromCurrent.map((card) => ({ id: card.id, status: card.status })),
+    [
+      { id: 'a', status: 'waiting' },
+      { id: 'b', status: 'done' },
+      { id: 'c', status: 'waiting' },
+      { id: 'd', status: 'running' },
+    ]
+  );
+  const fallback = applyOutboxStatuses(
+    cards,
+    { state: 'running', results: [{ id: 'b' }] },
+    { id: 'not-in-queue', state: 'running' }
+  );
+  assert.deepEqual(fallback.map((card) => card.status), ['running', 'done', 'waiting', 'waiting']);
+});
+
+test('real queue files: results are done and outbox-main current id is running with reconciled counts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-running-id-'));
+  try {
+    const queueJson = JSON.stringify({
+      queue_id: 'q-main',
+      cards: [
+        { id: 'first-pending', title: 'Should stay waiting' },
+        { id: 'done-result', title: 'In results' },
+        { id: 'active-current', title: 'Actually running' },
+      ],
+    });
+    const currentOutboxJson = JSON.stringify({
+      id: 'active-current', lane: 'main', state: 'running', updated_at: '2026-12-30T17:00:00.000Z',
+    });
+    const summaryJson = JSON.stringify({
+      queue_id: 'q-main', lane: 'main', state: 'running',
+      results: [{ id: 'done-result', state: 'done', outcome: 'succeeded' }],
+      waiting: [], updated_at: '2026-12-30T17:00:01.000Z',
+    });
+    await writeFile(join(dir, 'queue.json'), queueJson);
+    await writeFile(join(dir, 'outbox-main.json'), currentOutboxJson);
+    await writeFile(join(dir, 'queue-outbox-main.json'), summaryJson);
+    const snap = await collectSnapshot({ queueDir: dir, now, statusFile: null });
+    const statuses = Object.fromEntries(snap.queue.cards.map((card) => [card.id, card.status]));
+    assert.deepEqual(statuses, {
+      'first-pending': 'waiting',
+      'done-result': 'done',
+      'active-current': 'running',
+    });
+    assert.deepEqual(snap.queue.counts, { waiting: 1, running: 1, parked: 0, doneToday: 1, totalToday: 3 });
+    assert.equal(snap.host.lanes.main.currentOutbox.id, 'active-current');
+    // Read-only guarantee.
+    assert.equal(await readFile(join(dir, 'queue.json'), 'utf8'), queueJson);
+    assert.equal(await readFile(join(dir, 'outbox-main.json'), 'utf8'), currentOutboxJson);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('SSE stream sends the initial snapshot, stays quiet on unchanged polls, and emits again on change', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-sse-'));
+  const port = await new Promise((resolve, reject) => {
+    const probe = createNetServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const freePort = probe.address().port;
+      probe.close(() => resolve(freePort));
+    });
+  });
+  const queuePath = join(dir, 'queue.json');
+  await writeFile(queuePath, JSON.stringify({ cards: [{ id: 'a', title: 'One', status: 'waiting' }] }));
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/server.js', import.meta.url))], {
+    env: { ...process.env, AGENT_DECK_PORT: String(port), AGENT_DECK_QUEUE_DIR: dir, AGENT_DECK_POLL_MS: '60' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const ready = new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => reject(new Error(`collector did not start: ${output}`)), 4000);
+    child.stdout.on('data', (chunk) => {
+      output += String(chunk);
+      if (output.includes('Agent Deck collector')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`collector exited early code=${code}: ${output}`));
+    });
+  });
+  const controller = new AbortController();
+  try {
+    await ready;
+    const res = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: controller.signal });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const events = [];
+    let buffer = '';
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let split;
+          while ((split = buffer.indexOf('\n\n')) >= 0) {
+            const raw = buffer.slice(0, split);
+            buffer = buffer.slice(split + 2);
+            const line = raw.split('\n').find((entry) => entry.startsWith('data: '));
+            if (line) events.push(JSON.parse(line.slice(6)));
+          }
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) throw err;
+      }
+    })();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    assert.equal(events.length, 1, `unchanged queue emitted ${events.length} snapshots instead of 1`);
+    await writeFile(queuePath, JSON.stringify({ cards: [{ id: 'a', title: 'One', status: 'waiting' }, { id: 'b', title: 'Two', status: 'waiting' }] }));
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    assert.equal(events.length, 2, `one queue change emitted ${events.length - 1} updates instead of 1`);
+    assert.equal(events[1].queue.cards.length, 2);
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    child.kill('SIGTERM');
+    await exited;
     await rm(dir, { recursive: true, force: true });
   }
 });

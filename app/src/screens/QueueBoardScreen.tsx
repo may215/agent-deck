@@ -626,9 +626,10 @@ export function QueueBoardScreen({
               className="liquid-glass-tray min-w-0 rounded-2xl p-4 flex flex-col gap-4"
             >
               {/* Column Header with Reconciled Count */}
-              <header className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--surface-divider)]">
-                <div className="flex items-center gap-2 min-w-0">
-                  <StatusCapsule tone={meta.tone} label={meta.title} stale={isStale} />
+              <header className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[var(--surface-divider)]">
+                <div className="flex flex-1 items-center gap-2 min-w-0">
+                  <h2 className="sr-only">{meta.title}</h2>
+                  <StatusCapsule tone={meta.tone} label={meta.title} stale={isStale} wrap />
                 </div>
                 <span className="font-mono text-sm leading-5 font-bold tabular-nums text-slate-900 dark:text-white shrink-0">
                   {col.headerCountLabel}
@@ -690,6 +691,7 @@ export function QueueBoardScreen({
         >
           <header className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--surface-divider)]">
             <div className="flex items-center gap-2 min-w-0">
+              <h2 className="sr-only">{t.failuresColumnTitle}</h2>
               <StatusCapsule tone="error" label={t.failuresColumnTitle} stale={isStale} />
             </div>
             <span className="font-mono text-sm leading-5 font-bold tabular-nums text-slate-900 dark:text-white shrink-0">

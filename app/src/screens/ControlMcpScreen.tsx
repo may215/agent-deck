@@ -432,6 +432,7 @@ export function ControlMcpScreen({
           </p>
           <pre
             dir="ltr"
+            tabIndex={0}
             className="text-[11px] leading-4 font-mono text-slate-700 dark:text-slate-200 overflow-x-auto max-h-52 rounded-lg p-2.5 bg-white/60 dark:bg-slate-900/70 border border-[var(--surface-divider)]"
           >
             {JSON.stringify(mcpResponse.payload, null, 2)}

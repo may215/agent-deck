@@ -21,7 +21,12 @@ function authorized(req) {
 }
 
 const clients = new Set();
-let lastSnapshotJson = '';
+let lastSignature = '';
+
+function snapshotSignature(snap) {
+  const { sampledAt: _sampledAt, ...stable } = snap;
+  return JSON.stringify(stable);
+}
 
 async function snapshot() {
   return collectSnapshot({ queueDir, statusFile });
@@ -30,9 +35,10 @@ async function snapshot() {
 setInterval(async () => {
   if (clients.size === 0) return;
   const snap = await snapshot();
+  const signature = snapshotSignature(snap);
+  if (signature === lastSignature) return; // incremental: no change, no event
+  lastSignature = signature;
   const json = JSON.stringify(snap);
-  if (json === lastSnapshotJson) return; // incremental: no change, no event
-  lastSnapshotJson = json;
   for (const res of clients) res.write(`event: snapshot\ndata: ${json}\n\n`);
 }, pollMs).unref();
 
@@ -48,9 +54,11 @@ const server = createServer(async (req, res) => {
   if (req.url === '/api/stream') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     const snap = await snapshot();
-    lastSnapshotJson = JSON.stringify(snap);
-    res.write(`event: snapshot\ndata: ${lastSnapshotJson}\n\n`);
+    const json = JSON.stringify(snap);
+    const wasEmpty = clients.size === 0;
+    res.write(`event: snapshot\ndata: ${json}\n\n`);
     clients.add(res);
+    if (wasEmpty) lastSignature = snapshotSignature(snap);
     req.on('close', () => clients.delete(res));
     return;
   }

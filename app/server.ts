@@ -44,6 +44,60 @@ async function startServer() {
 
   app.get('/api/snapshot', async (_req,res)=>{try{const r=await fetch(COLLECTOR_URL+'/api/snapshot');res.status(r.status).json(await r.json());}catch{res.status(502).json({error:'collector unreachable'});}});
   app.get('/api/collector-health', async (_req,res)=>{try{const r=await fetch(COLLECTOR_URL+'/health');res.status(r.status).json(await r.json());}catch{res.status(502).json({error:'collector unreachable'});}});
+  // Proxy the collector's SSE stream so same-origin clients can subscribe to live updates.
+  app.get('/api/stream', async (_req, res) => {
+    const controller = new AbortController();
+    const abortUpstream = () => controller.abort();
+    res.on('close', abortUpstream);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      const upstream = await fetch(COLLECTOR_URL + '/api/stream', {
+        headers: {Accept: 'text/event-stream'},
+        signal: controller.signal,
+      });
+      if (!upstream.ok || !upstream.body) {
+        res.status(upstream.status === 404 ? 404 : 502).json({error: 'collector stream unreachable'});
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      res.flushHeaders?.();
+      reader = upstream.body.getReader();
+      while (!res.writableEnded && !res.destroyed) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        if (!res.write(Buffer.from(value))) {
+          await new Promise<void>((resolve) => {
+            const release = () => {
+              res.off('drain', release);
+              res.off('close', release);
+              resolve();
+            };
+            res.once('drain', release);
+            res.once('close', release);
+          });
+        }
+      }
+    } catch {
+      if (!controller.signal.aborted && !res.headersSent) {
+        res.status(502).json({error: 'collector unreachable'});
+      }
+    } finally {
+      res.off('close', abortUpstream);
+      if (reader) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Upstream is already closed/aborted.
+        }
+      }
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
+  });
   // Explicit JSON 404 for unmounted /api/* routes (prevents SPA HTML fallback masking missing API calls)
   app.use('/api', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
