@@ -7,7 +7,9 @@ import type {
   FailureKind,
   LaneId,
   LaneSummary,
+  ModelSwitchEvent,
 } from '../types/snapshot.ts';
+import {getModelSwitchState} from './modelBreakdown.ts';
 
 // Maps the local collector contract (queue/totals/alerts/lanes/failures) onto
 // the UI snapshot. Demo-only fields from the base snapshot are cleared so live
@@ -76,6 +78,14 @@ function countLaneCards(cards: readonly DeckCard[], lane: LaneId): LaneSummary['
   return counts;
 }
 
+// Raw collector modelSwitches array -> sanitized events; absent/non-array ->
+// null (unknown source) so live snapshots never inherit demo switches.
+function mapModelSwitches(value: unknown): ModelSwitchEvent[] | null {
+  if (!Array.isArray(value)) return null;
+  const state = getModelSwitchState({modelSwitches: value as ModelSwitchEvent[]});
+  return state.status === 'known' ? state.switches : null;
+}
+
 function mapCard(raw: Record<string, unknown>): DeckCard {
   const tokens = Number(raw.tokens) || 0;
   const status = (['waiting', 'running', 'parked', 'done'].includes(String(raw.status))
@@ -109,6 +119,7 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
       : null,
     audit: null,
     lane: normalizeLane(raw.lane),
+    modelSwitches: mapModelSwitches(raw.modelSwitches),
   };
 }
 
@@ -220,6 +231,7 @@ function mapSession(raw: Record<string, unknown>): AgentSession {
     tokensTotal: (raw.tokensTotal as number) ?? null,
     costUsd: (raw.costUsd as number) ?? null,
     sourceTool: 'opencode',
+    modelSwitches: mapModelSwitches(raw.modelSwitches),
   };
 }
 

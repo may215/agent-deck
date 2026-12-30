@@ -400,3 +400,80 @@ test('SSE stream sends the initial snapshot, stays quiet on unchanged polls, and
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('modelSwitches: cards and sessions map modelSwitches/modelHistory with redaction, missing -> null, empty -> []', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-deck-modelswitches-'));
+  try {
+    const secret = 'sk-test1234567890abcdefgh';
+    await writeFile(join(dir, 'queue.json'), JSON.stringify({
+      cards: [
+        {
+          id: 'card-ms',
+          title: 'Has switches',
+          status: 'running',
+          model: 'p/m1',
+          modelSwitches: [
+            {at: '2026-12-30T10:00:00Z', from: 'p/m0', to: 'p/m1'},
+            {time: '2026-12-30T11:00:00Z', from: `token=${secret}`, to: ''},
+            null,
+            'garbage',
+          ],
+        },
+        {
+          id: 'card-history',
+          title: 'Legacy history',
+          model: 'p/m2',
+          modelHistory: [{at: '2026-12-30T09:00:00Z', from: 'p/m1', to: 'p/m2'}],
+        },
+        {id: 'card-none', title: 'No source', model: 'p/m3'},
+        {id: 'card-empty', title: 'Empty source', model: 'p/m4', modelSwitches: []},
+      ],
+    }));
+    const statusFile = join(dir, 'status.json');
+    await writeFile(statusFile, JSON.stringify({
+      sessions: {
+        data: [
+          {
+            id: 'ses_ms',
+            title: 'Session with switches',
+            model: {providerID: 'p', id: 'm1'},
+            tokens: {},
+            time: {},
+            modelSwitches: [
+              {at: '2026-12-30T10:00:00Z', from: 'p/m0', to: 'p/m1'},
+              {from: `password=${secret}`, to: 'p/m2'},
+            ],
+          },
+          {id: 'ses_none', title: 'No source', model: 'p/m1', tokens: {}, time: {}},
+          {id: 'ses_empty', title: 'Empty source', model: 'p/m1', tokens: {}, time: {}, modelSwitches: []},
+        ],
+      },
+    }));
+
+    const snap = await collectSnapshot({queueDir: dir, statusFile, now});
+    const byId = Object.fromEntries(snap.queue.cards.map((c) => [c.id, c]));
+
+    assert.deepEqual(byId['card-ms'].modelSwitches, [
+      {at: '2026-12-30T10:00:00Z', from: 'p/m0', to: 'p/m1'},
+      {at: '2026-12-30T11:00:00Z', from: '[redacted]', to: ''},
+    ]);
+    assert.equal(JSON.stringify(byId['card-ms'].modelSwitches).includes(secret), false);
+
+    assert.deepEqual(byId['card-history'].modelSwitches, [
+      {at: '2026-12-30T09:00:00Z', from: 'p/m1', to: 'p/m2'},
+    ]);
+    assert.equal(byId['card-none'].modelSwitches, null);
+    assert.deepEqual(byId['card-empty'].modelSwitches, []);
+
+    const sessions = Object.fromEntries(snap.sessions.map((s) => [s.id, s]));
+    assert.deepEqual(sessions.ses_ms.modelSwitches, [
+      {at: '2026-12-30T10:00:00Z', from: 'p/m0', to: 'p/m1'},
+      {at: null, from: '[redacted]', to: 'p/m2'},
+    ]);
+    assert.equal(JSON.stringify(sessions.ses_ms.modelSwitches).includes(secret), false);
+    assert.equal(sessions.ses_none.modelSwitches, null);
+    assert.deepEqual(sessions.ses_empty.modelSwitches, []);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});

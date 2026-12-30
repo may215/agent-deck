@@ -37,6 +37,12 @@ export interface PendingPermissionRequest {
   summaryHe: string;
 }
 
+export interface ModelSwitchEvent {
+  at: string | null;
+  from: string | null;
+  to: string | null;
+}
+
 export interface TokenBreakdown {
   input: number | null;
   output: number | null;
@@ -115,6 +121,7 @@ export interface DeckCard {
   hostId?: string;
   lane?: LaneId | null;
   permissionPending?: PendingPermissionRequest | null;
+  modelSwitches?: ModelSwitchEvent[] | null;
 }
 
 export type SessionStatus = 'busy' | 'idle' | 'error';
@@ -170,6 +177,7 @@ export interface AgentSession {
   costUsd: number | null;
   sourceTool?: AgentSourceTool;
   hostId?: string;
+  modelSwitches?: ModelSwitchEvent[] | null;
 }
 
 export interface DeckAlert {

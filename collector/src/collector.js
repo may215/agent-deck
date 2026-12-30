@@ -241,6 +241,31 @@ function toIso(value) {
   return null;
 }
 
+function redactSwitchField(value) {
+  if (typeof value !== 'string') return null;
+  return redact(value);
+}
+
+// Maps a raw modelSwitches (or legacy modelHistory) array into sanitized
+// switch events. Absent/non-array -> null (unknown source; never fabricated).
+function normalizeModelSwitches(raw) {
+  const candidate = raw && typeof raw === 'object'
+    ? (raw.modelSwitches ?? raw.modelHistory)
+    : null;
+  if (!Array.isArray(candidate)) return null;
+  const switches = [];
+  for (const entry of candidate) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const atSource = entry.at ?? entry.time ?? null;
+    switches.push({
+      at: redactSwitchField(atSource),
+      from: redactSwitchField(entry.from),
+      to: redactSwitchField(entry.to),
+    });
+  }
+  return switches;
+}
+
 function normalizeSession(raw, active) {
   if (!raw || typeof raw !== 'object') return null;
   if (raw.parentId !== undefined || raw.contextPercent !== undefined) return raw;
@@ -271,6 +296,7 @@ function normalizeSession(raw, active) {
     costUsd: typeof raw.cost === 'number' ? raw.cost : (raw.costUsd ?? null),
     lastTool: null,
     lastToolCall: null,
+    modelSwitches: normalizeModelSwitches(raw),
   };
 }
 
@@ -348,6 +374,7 @@ function normalizeCard(card, lane) {
     report: card.report ? redact(String(card.report)) : null,
     project: card.project ?? (typeof card.directory === 'string' ? basename(card.directory) : null),
     model: modelLabel(card.model),
+    modelSwitches: normalizeModelSwitches(card),
     budget: card.budget ?? (
       card.token_budget != null || card.timeout_minutes != null
         ? { maxMinutes: card.timeout_minutes ?? null, maxTokens: card.token_budget ?? null }

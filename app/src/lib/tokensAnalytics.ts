@@ -1,4 +1,5 @@
 import type {AgentDeckSnapshot, AgentSession, DeckCard, TokenBreakdown} from '../types/snapshot.ts';
+import {buildModelBreakdown} from './modelBreakdown.ts';
 import {reconcileSnapshotCounts} from './queueCounts.ts';
 
 export interface TokenMetrics {
@@ -412,7 +413,7 @@ export function buildTokensJson(
       costUsd: row.card.costUsd,
     })),
     byAgent: aggregateCardsByField(cardRows, 'agent'),
-    byModel: aggregateCardsByField(cardRows, 'model'),
+    byModel: buildModelBreakdown(cardRows.map((row) => row.card)),
     byProject: aggregateCardsByField(cardRows, 'project'),
     sessionsContext: buildSessionSavingRows(snapshot.sessions).map((s) => ({
       id: s.session.id,

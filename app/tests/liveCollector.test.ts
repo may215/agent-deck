@@ -77,6 +77,49 @@ test('getSnapshot collector mode maps real collector contract via same-origin AP
   }
 });
 
+test('collector adapter maps modelSwitches and never inherits demo switches', () => {
+  // Demo snapshot with switches must not leak into a live snapshot whose raw
+  // collector payload has no modelSwitches source.
+  const demo = structuredClone(MOCK_SNAPSHOT);
+  demo.cards = [
+    {...demo.cards[0], modelSwitches: [{at: '2026-12-30T09:00:00Z', from: 'demo/a', to: 'demo/b'}]},
+  ];
+  demo.sessions = [
+    {...demo.sessions[0], modelSwitches: [{at: '2026-12-30T09:00:00Z', from: 'demo/a', to: 'demo/b'}]},
+  ];
+  const missing = applyCollectorSnapshot(demo, structuredClone(realCollectorSnapshot));
+  assert.equal(missing.cards[0].modelSwitches, null);
+  assert.equal(missing.sessions[0].modelSwitches, null);
+  assert.equal(JSON.stringify(missing).includes('demo/a'), false);
+
+  const withSwitches = structuredClone(realCollectorSnapshot);
+  (withSwitches.queue.cards[0] as Record<string, unknown>).modelSwitches = [
+    {at: '2026-12-30T14:00:00Z', from: 'p/m0', to: 'p/m1'},
+    {at: '', from: '   ', to: 'p/m2'},
+    null,
+  ];
+  (withSwitches.queue.cards[0] as Record<string, unknown>).modelHistory = [
+    {at: '2026-12-30T13:00:00Z', from: 'legacy', to: 'ignored-when-modelSwitches-present'},
+  ];
+  (withSwitches.sessions![0] as Record<string, unknown>).modelSwitches = [
+    {time: '2026-12-30T14:30:00Z', from: 'p/m1', to: 'p/m2'},
+  ];
+  const mapped = applyCollectorSnapshot(structuredClone(MOCK_SNAPSHOT), withSwitches);
+  assert.deepEqual(mapped.cards[0].modelSwitches, [
+    {at: '2026-12-30T14:00:00Z', from: 'p/m0', to: 'p/m1'},
+    {at: null, from: null, to: 'p/m2'},
+  ]);
+  // Adapter reads only at/from/to (collector normalizes time -> at at ingestion).
+  assert.deepEqual(mapped.sessions[0].modelSwitches, [{at: null, from: 'p/m1', to: 'p/m2'}]);
+
+  const emptyArr = structuredClone(realCollectorSnapshot);
+  (emptyArr.queue.cards[0] as Record<string, unknown>).modelSwitches = [];
+  (emptyArr.sessions![0] as Record<string, unknown>).modelSwitches = [];
+  const empty = applyCollectorSnapshot(structuredClone(MOCK_SNAPSHOT), emptyArr);
+  assert.deepEqual(empty.cards[0].modelSwitches, []);
+  assert.deepEqual(empty.sessions[0].modelSwitches, []);
+});
+
 test('getSnapshot collector mode fails honestly instead of falling back to a mock snapshot', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () => { throw new Error('ECONNREFUSED'); }) as typeof fetch;
