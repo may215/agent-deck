@@ -5,6 +5,7 @@ import type {
   SankeyEdgeRecord,
 } from '../types/snapshot.ts';
 import {buildReportsAudit} from './reportsAudit.ts';
+import {buildModelBreakdown} from './modelBreakdown.ts';
 import {
   aggregateCardsByField,
   buildCardAnalyticsRow,
@@ -57,6 +58,7 @@ export interface MetricsAnalyticsSummary {
   }>;
   modelMix: Array<{
     model: string;
+    isUnknown: boolean;
     cards: number;
     tokens: number;
     costUsd: number;
@@ -201,9 +203,10 @@ export function buildMetricsAnalytics(
       ? hist.reduce((acc, h) => acc + h.compactions, 0)
       : snapshot.contextComposition?.compactionsCount ?? 0;
 
-  // Agent & model mix reconciled from cards via aggregateCardsByField
+  // Agent mix reconciled from cards via aggregateCardsByField; model mix uses
+  // buildModelBreakdown so cards without a model become an explicit unknown row.
   const byAgent = aggregateCardsByField(cardRows, 'agent');
-  const byModel = aggregateCardsByField(cardRows, 'model');
+  const byModel = buildModelBreakdown(cardRows.map((row) => row.card));
   const totalTokensForMix = Math.max(1, tokenSums.allTokens);
 
   const agentMix = byAgent
@@ -218,7 +221,8 @@ export function buildMetricsAnalytics(
 
   const modelMix = byModel
     .map((row) => ({
-      model: row.label,
+      model: row.model ?? '',
+      isUnknown: row.isUnknown,
       cards: row.cardCount,
       tokens: row.allTokens,
       costUsd: row.costUsd,

@@ -1248,6 +1248,8 @@ export function MetricsGraphsScreen({
             title: t.chartAgentMixTitle,
             rows: metrics.agentMix.map((r) => ({
               key: r.agent,
+              label: r.agent,
+              isUnknown: false,
               cards: r.cards,
               tokens: r.tokens,
               costUsd: r.costUsd,
@@ -1257,7 +1259,9 @@ export function MetricsGraphsScreen({
           {
             title: t.chartModelMixTitle,
             rows: metrics.modelMix.map((r) => ({
-              key: r.model,
+              key: r.isUnknown ? '__unknown__' : r.model,
+              label: r.isUnknown ? t.modelUnknown : r.model,
+              isUnknown: r.isUnknown,
               cards: r.cards,
               tokens: r.tokens,
               costUsd: r.costUsd,
@@ -1274,8 +1278,17 @@ export function MetricsGraphsScreen({
               {panel.rows.map((row) => (
                 <div key={row.key} className="flex flex-col gap-1">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono font-bold text-slate-900 dark:text-white">
-                      {row.key}
+                    <span
+                      className={[
+                        'font-mono font-bold',
+                        row.isUnknown
+                          ? 'text-amber-900 dark:text-amber-200'
+                          : 'text-slate-900 dark:text-white',
+                      ].join(' ')}
+                      data-model-unknown={row.isUnknown ? 'true' : undefined}
+                      title={row.isUnknown ? t.modelUnknownNoSource : undefined}
+                    >
+                      {row.label}
                     </span>
                     <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
                       {row.sharePct}% · {formatUsd(row.costUsd)} · {formatInteger(row.tokens, numLocale)}

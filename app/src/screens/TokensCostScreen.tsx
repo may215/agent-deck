@@ -19,6 +19,12 @@ import type {Locale, TranslationDict} from '../i18n/translations.ts';
 import type {AgentDeckSnapshot, AgentSession, DeckCard} from '../types/snapshot.ts';
 import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/format.ts';
 import {
+  UNKNOWN_MODEL_KEY,
+  buildModelBreakdown,
+  hasModelSource,
+  type ModelBreakdownRow,
+} from '../lib/modelBreakdown.ts';
+import {
   aggregateCardsByField,
   buildCardAnalyticsRow,
   buildSessionSavingRows,
@@ -37,6 +43,7 @@ import {
   StatusCapsule,
   TokenStreamPulses,
 } from '../components/GlassPrimitives.tsx';
+import {ModelTag} from '../components/ModelTag.tsx';
 
 interface TokensCostScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -60,6 +67,12 @@ type SortKey =
   | 'burnRate'
   | 'costUsd'
   | 'cards';
+
+function matchesModelFilter(cardModel: string | null | undefined, filter: string): boolean {
+  if (filter === 'all') return true;
+  if (filter === UNKNOWN_MODEL_KEY) return !hasModelSource(cardModel);
+  return hasModelSource(cardModel) && cardModel.trim() === filter;
+}
 
 export function TokensCostScreen({
   snapshot,
@@ -105,8 +118,18 @@ export function TokensCostScreen({
   const models = useMemo(
     () =>
       Array.from(
-        new Set(snapshot.cards.map((c) => c.model).filter((v): v is string => Boolean(v)))
+        new Set(
+          snapshot.cards
+            .map((c) => c.model)
+            .filter(hasModelSource)
+            .map((m) => m.trim())
+        )
       ),
+    [snapshot.cards]
+  );
+
+  const hasUnknownModelCards = useMemo(
+    () => snapshot.cards.some((c) => !hasModelSource(c.model)),
     [snapshot.cards]
   );
 
@@ -128,7 +151,7 @@ export function TokensCostScreen({
     return snapshot.cards.filter((card) => {
       if (projectFilter !== 'all' && card.project !== projectFilter) return false;
       if (agentFilter !== 'all' && card.agent !== agentFilter) return false;
-      if (modelFilter !== 'all' && card.model !== modelFilter) return false;
+      if (!matchesModelFilter(card.model, modelFilter)) return false;
       if (q) {
         const haystack = [card.id, card.title, card.project, card.agent, card.model]
           .filter(Boolean)
@@ -205,7 +228,7 @@ export function TokensCostScreen({
     return snapshot.sessions.filter((s) => {
       if (projectFilter !== 'all' && s.project !== projectFilter) return false;
       if (agentFilter !== 'all' && s.agent !== agentFilter) return false;
-      if (modelFilter !== 'all' && s.model !== modelFilter) return false;
+      if (!matchesModelFilter(s.model, modelFilter)) return false;
       if (q) {
         const haystack = [s.id, s.title, s.project, s.agent, s.model]
           .filter(Boolean)
@@ -223,8 +246,13 @@ export function TokensCostScreen({
   );
 
   // Breakdown aggregations + sorting
+  const modelRows = useMemo(
+    () => buildModelBreakdown(cardRows.map((r) => r.card)),
+    [cardRows]
+  );
+
   const groupedRows = useMemo(() => {
-    if (activeTab === 'card') return [];
+    if (activeTab === 'card' || activeTab === 'model') return [];
     return aggregateCardsByField(cardRows, activeTab);
   }, [activeTab, cardRows]);
 
@@ -288,6 +316,31 @@ export function TokensCostScreen({
     });
     return copy;
   }, [groupedRows, sortKey, sortDir]);
+
+  const sortedModelRows = useMemo(() => {
+    const copy = [...modelRows];
+    const mult = sortDir === 'asc' ? 1 : -1;
+    copy.sort((a, b) => {
+      switch (sortKey) {
+        case 'name': {
+          const aLabel = a.isUnknown ? t.modelUnknown : a.model ?? '';
+          const bLabel = b.isUnknown ? t.modelUnknown : b.model ?? '';
+          return aLabel.localeCompare(bLabel) * mult;
+        }
+        case 'cards':
+          return (a.cardCount - b.cardCount) * mult;
+        case 'activeTokens':
+          return (a.activeTokens - b.activeTokens) * mult;
+        case 'cacheRead':
+          return (a.cacheRead - b.cacheRead) * mult;
+        case 'costUsd':
+          return (a.costUsd - b.costUsd) * mult;
+        default:
+          return 0;
+      }
+    });
+    return copy;
+  }, [modelRows, sortKey, sortDir, t.modelUnknown]);
 
   // Download triggers for CSV / JSON export
   const triggerDownload = (filename: string, content: string, mime: string) => {
@@ -536,6 +589,9 @@ export function TokensCostScreen({
                 {m}
               </option>
             ))}
+            {hasUnknownModelCards && (
+              <option value={UNKNOWN_MODEL_KEY}>{t.filterUnknownModel}</option>
+            )}
           </select>
         </div>
       </GlassCard>
@@ -1040,6 +1096,115 @@ export function TokensCostScreen({
               </button>
             )}
           </div>
+        ) : activeTab === 'model' ? (
+          <div className="overflow-x-auto -mx-2 px-2">
+            <table className="w-full text-start border-collapse min-w-[920px]">
+              <thead>
+                <tr className="border-b border-[var(--surface-divider)]">
+                  <SortHeaderButton columnKey="name" label={t.colName} />
+                  <SortHeaderButton columnKey="cards" label={t.colCardsCount} />
+                  <SortHeaderButton columnKey="activeTokens" label={t.colActiveTokens} />
+                  <SortHeaderButton columnKey="cacheRead" label={t.tokensCacheRead} />
+                  <th
+                    scope="col"
+                    className="py-3 px-3 text-xs leading-4 font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap"
+                  >
+                    {t.tokensCacheWrite}
+                  </th>
+                  <th
+                    scope="col"
+                    className="py-3 px-3 text-xs leading-4 font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap"
+                  >
+                    {t.totalTokens}
+                  </th>
+                  <SortHeaderButton columnKey="costUsd" label={t.costLabel} />
+                  <th
+                    scope="col"
+                    className="py-3 px-3 text-xs leading-4 font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap"
+                  >
+                    {t.colTokenShare}
+                  </th>
+                  <th
+                    scope="col"
+                    className="py-3 px-3 text-xs leading-4 font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap"
+                  >
+                    {t.colCostShare}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--surface-divider)] text-sm leading-5">
+                {sortedModelRows.map((row: ModelBreakdownRow) => (
+                  <tr
+                    key={row.key}
+                    className="hover:bg-indigo-500/6 transition-colors"
+                    data-model-row={row.isUnknown ? UNKNOWN_MODEL_KEY : row.key}
+                  >
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <ModelTag model={row.model} t={t} />
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      {row.doneCount}/{row.cardCount}
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatInteger(row.activeTokens, numLocale)}
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      {formatInteger(row.cacheRead, numLocale)}
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      {formatInteger(row.cacheWrite, numLocale)}
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatInteger(row.allTokens, numLocale)}
+                    </td>
+                    <td className="py-3 px-3 font-mono font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatUsd(row.costUsd)}
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      {`${row.tokenSharePct.toFixed(1)}%`}
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      {`${row.costSharePct.toFixed(1)}%`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-[var(--surface-divider)] bg-indigo-500/6 font-bold text-sm leading-5">
+                  <td className="py-3 px-3 text-slate-900 dark:text-white whitespace-nowrap">
+                    {t.totalTokens} ({formatInteger(heroTotals.totalTokens, numLocale)})
+                  </td>
+                  <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                    {heroTotals.doneCount}/{heroTotals.totalCount}
+                  </td>
+                  <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatInteger(
+                      heroTotals.input + heroTotals.output + heroTotals.reasoning,
+                      numLocale
+                    )}
+                  </td>
+                  <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatInteger(heroTotals.cacheRead, numLocale)}
+                  </td>
+                  <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatInteger(heroTotals.cacheWrite, numLocale)}
+                  </td>
+                  <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatInteger(heroTotals.totalTokens, numLocale)}
+                  </td>
+                  <td className="py-3 px-3 font-mono tabular-nums text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
+                    {formatUsd(heroTotals.costUsd)}
+                  </td>
+                  <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                    {heroTotals.totalTokens > 0 ? '100.0%' : '0.0%'}
+                  </td>
+                  <td className="py-3 px-3 font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                    {heroTotals.costUsd > 0 ? '100.0%' : '0.0%'}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         ) : (
           <div className="overflow-x-auto -mx-2 px-2">
             <table className="w-full text-start border-collapse min-w-[760px]">
@@ -1087,7 +1252,7 @@ export function TokensCostScreen({
                                 <span aria-hidden="true">·</span>
                                 <span>{formatMissing(c.agent)}</span>
                                 <span aria-hidden="true">·</span>
-                                <span className="font-mono">{formatMissing(c.model)}</span>
+                                <ModelTag model={c.model} t={t} />
                               </div>
                             </button>
                           </td>
@@ -1179,9 +1344,7 @@ export function TokensCostScreen({
                           ].join(' ')}
                         >
                           <td className="py-3 px-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                            <span className={activeTab === 'model' ? 'font-mono' : ''}>
-                              {group.label}
-                            </span>
+                            <span>{group.label}</span>
                           </td>
 
                           <td className="py-3 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-200 whitespace-nowrap">
@@ -1307,7 +1470,8 @@ export function TokensCostScreen({
                       {formatMissing(s.title)}
                     </span>
                     <span className="font-mono text-xs leading-4 text-slate-600 dark:text-slate-300">
-                      {formatMissing(s.agent)} · {formatMissing(s.model)}
+                      {formatMissing(s.agent)} ·{' '}
+                      <ModelTag model={s.model} variant={s.modelVariant} t={t} />
                     </span>
                   </div>
 

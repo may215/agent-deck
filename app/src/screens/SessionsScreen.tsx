@@ -29,6 +29,7 @@ import {
   TokenStreamPulses,
 } from '../components/GlassPrimitives.tsx';
 import {AgentCommMap} from '../components/AgentCommMap.tsx';
+import {ModelTag} from '../components/ModelTag.tsx';
 import {getSessionStatusMeta} from '../components/SessionDetailDrawer.tsx';
 
 interface SessionsScreenProps {
@@ -158,10 +159,7 @@ function SessionRowCard({
                 {formatMissing(session.agent)}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono">
-                {formatMissing(session.model)}
-                {session.modelVariant ? ` (${session.modelVariant})` : ''}
-              </span>
+              <ModelTag model={session.model} variant={session.modelVariant} t={t} />
               <span aria-hidden="true">·</span>
               <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 font-mono text-[11px] text-indigo-800 dark:text-indigo-200">
                 {getSourceToolLabel(session.sourceTool, locale)}

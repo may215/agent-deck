@@ -5,6 +5,7 @@ import type {TranslationDict} from '../i18n/translations.ts';
 import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/format.ts';
 import {sanitizeCardChanges} from '../lib/quotasAndContext.ts';
 import {LiquidProgressBar, StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
+import {ModelTag, getModelLabel} from './ModelTag.tsx';
 import type {PendingControlModalRequest} from './ControlConfirmModal.tsx';
 
 interface CardDetailDrawerProps {
@@ -102,7 +103,7 @@ export function CardDetailDrawer({
 
   const reportCopyPayload = [
     `Card: ${card.id} — ${card.title}`,
-    `Project: ${formatMissing(card.project)} | Agent: ${formatMissing(card.agent)} | Model: ${formatMissing(card.model)}`,
+    `Project: ${formatMissing(card.project)} | Agent: ${formatMissing(card.agent)} | Model: ${getModelLabel(card.model, t)}`,
     `Status: ${statusMeta.label}`,
     `Session: ${formatMissing(card.sessionId)}`,
     `Report: ${formatMissing(card.reportText)}`,
@@ -195,8 +196,8 @@ export function CardDetailDrawer({
           </div>
           <div>
             <dt className="text-xs leading-4 text-slate-500 dark:text-slate-400">{t.modelLabel}</dt>
-            <dd className="font-mono text-xs leading-4 font-medium text-slate-900 dark:text-slate-100 mt-1">
-              {formatMissing(card.model)}
+            <dd className="text-xs leading-4 font-medium text-slate-900 dark:text-slate-100 mt-1">
+              <ModelTag model={card.model} t={t} />
             </dd>
           </div>
           <div>

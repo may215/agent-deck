@@ -45,6 +45,7 @@ import {
   TokenStreamPulses,
   type CapsuleTone,
 } from '../components/GlassPrimitives.tsx';
+import {ModelTag} from '../components/ModelTag.tsx';
 
 interface QueueBoardScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -179,7 +180,7 @@ function QueueCardButton({
           <span aria-hidden="true">·</span>
           <span>{formatMissing(card.agent)}</span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono">{formatMissing(card.model)}</span>
+          <ModelTag model={card.model} t={t} />
           <span aria-hidden="true">·</span>
           <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 font-mono text-[11px] text-indigo-800 dark:text-indigo-200">
             {getSourceToolLabel(card.sourceTool, locale)}

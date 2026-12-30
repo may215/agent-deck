@@ -13,6 +13,7 @@ import type {TranslationDict} from '../i18n/translations.ts';
 import {formatInteger, formatMinutes, formatMissing, formatUsd} from '../lib/format.ts';
 import {validateSessionContext} from '../lib/quotasAndContext.ts';
 import {LiquidProgressBar, StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
+import {ModelTag} from './ModelTag.tsx';
 
 interface SessionDetailDrawerProps {
   session: AgentSession | null;
@@ -205,9 +206,8 @@ export function SessionDetailDrawer({
           </div>
           <div>
             <dt className="text-xs leading-4 text-slate-500 dark:text-slate-400">{t.modelLabel}</dt>
-            <dd className="font-mono text-xs leading-4 font-medium text-slate-900 dark:text-slate-100 mt-1">
-              {formatMissing(session.model)}
-              {session.modelVariant ? ` · ${session.modelVariant}` : ''}
+            <dd className="text-xs leading-4 font-medium text-slate-900 dark:text-slate-100 mt-1">
+              <ModelTag model={session.model} variant={session.modelVariant} t={t} />
             </dd>
           </div>
           <div>

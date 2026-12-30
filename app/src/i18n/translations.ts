@@ -57,6 +57,8 @@ export interface TranslationDict {
   projectLabel: string;
   agentLabel: string;
   modelLabel: string;
+  modelUnknown: string;
+  modelUnknownNoSource: string;
   startedAtLabel: string;
   elapsedLabel: string;
   lastActivityLabel: string;
@@ -200,6 +202,7 @@ export interface TranslationDict {
   tokensHeroTitle: string;
   tokensFiltersReadOnlyNote: string;
   filterAllModels: string;
+  filterUnknownModel: string;
   searchTokensPlaceholder: string;
   exportCsv: string;
   exportJson: string;
@@ -227,6 +230,8 @@ export interface TranslationDict {
   colName: string;
   colCardsCount: string;
   colActiveTokens: string;
+  colTokenShare: string;
+  colCostShare: string;
   colBudgetUtilization: string;
   colBurnRate: string;
   tokenSavingViewTitle: string;
@@ -722,6 +727,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     projectLabel: 'פרויקט',
     agentLabel: 'סוכן',
     modelLabel: 'מודל',
+    modelUnknown: 'לא ידוע',
+    modelUnknownNoSource: 'אין מקור למודל',
     startedAtLabel: 'התחיל ב',
     elapsedLabel: 'זמן שחלף',
     lastActivityLabel: 'פעילות אחרונה',
@@ -865,6 +872,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     tokensHeroTitle: 'סיכום טוקנים ועלויות היום',
     tokensFiltersReadOnlyNote: 'קריאה בלבד v1 · נתוני עלות וטוקנים מתמונת המצב',
     filterAllModels: 'כל המודלים',
+    filterUnknownModel: 'מודל לא ידוע (ללא מקור)',
     searchTokensPlaceholder: 'חיפוש לפי כרטיס, סוכן, מודל או פרויקט...',
     exportCsv: 'ייצוא CSV',
     exportJson: 'ייצוא JSON',
@@ -892,6 +900,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     colName: 'פריט',
     colCardsCount: 'כרטיסים',
     colActiveTokens: 'טוקנים פעילים',
+    colTokenShare: 'אחוז טוקנים',
+    colCostShare: 'אחוז עלות',
     colBudgetUtilization: 'ניצול תקציב',
     colBurnRate: 'קצב/דק׳',
     tokenSavingViewTitle: 'תצוגת חיסכון בטוקנים — הקשר קבוע וקצב צריכה',
@@ -1384,6 +1394,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     projectLabel: 'Project',
     agentLabel: 'Agent',
     modelLabel: 'Model',
+    modelUnknown: 'Unknown',
+    modelUnknownNoSource: 'No model source',
     startedAtLabel: 'Started',
     elapsedLabel: 'Elapsed',
     lastActivityLabel: 'Last activity',
@@ -1527,6 +1539,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     tokensHeroTitle: 'Today Tokens & Cost',
     tokensFiltersReadOnlyNote: 'Read-only v1 · Usage & cost computed directly from snapshot',
     filterAllModels: 'All models',
+    filterUnknownModel: 'Unknown model (no source)',
     searchTokensPlaceholder: 'Search by card, agent, model, or project...',
     exportCsv: 'Export CSV',
     exportJson: 'Export JSON',
@@ -1554,6 +1567,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     colName: 'Item',
     colCardsCount: 'Cards',
     colActiveTokens: 'Active tokens',
+    colTokenShare: 'Token share',
+    colCostShare: 'Cost share',
     colBudgetUtilization: 'Budget',
     colBurnRate: 'Burn rate',
     tokenSavingViewTitle: 'Token-Saving View — Fixed Context & Burn Rate',

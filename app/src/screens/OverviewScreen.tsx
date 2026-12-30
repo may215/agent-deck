@@ -37,6 +37,7 @@ import {
   TokenStreamPulses,
 } from '../components/GlassPrimitives.tsx';
 import {AgentCommMap} from '../components/AgentCommMap.tsx';
+import {ModelTag} from '../components/ModelTag.tsx';
 
 interface OverviewScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -215,7 +216,7 @@ export function OverviewScreen({
                     <span aria-hidden="true">·</span>
                     <span>{formatMissing(runningCard.agent)}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono">{formatMissing(runningCard.model)}</span>
+                    <ModelTag model={runningCard.model} t={t} />
                     <span aria-hidden="true">·</span>
                     <span className="px-2 py-0.5 rounded-md bg-indigo-500/12 border border-[var(--glass-rim-subtle)] font-mono text-[11px] text-indigo-900 dark:text-indigo-200">
                       {getSourceToolLabel(runningCard.sourceTool, locale)}
@@ -503,8 +504,10 @@ export function OverviewScreen({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <StatusCapsule tone="unverified" label={t.unverifiedDone} stale={isStale} />
-                <span className="text-xs leading-4 font-mono text-amber-900 dark:text-amber-200">
-                  {formatMissing(unverifiedCard.project)} · {formatMissing(unverifiedCard.model)}
+                <span className="text-xs leading-4 font-mono text-amber-900 dark:text-amber-200 inline-flex flex-wrap items-center gap-1.5">
+                  <span>{formatMissing(unverifiedCard.project)}</span>
+                  <span aria-hidden="true">·</span>
+                  <ModelTag model={unverifiedCard.model} t={t} />
                 </span>
               </div>
               <p className="text-sm leading-5 font-bold text-slate-900 dark:text-white">
@@ -538,7 +541,7 @@ export function OverviewScreen({
                   </p>
                   <p className="text-xs leading-4 text-slate-500 dark:text-slate-400">
                     {formatMissing(card.project)} · {formatMissing(card.agent)} ·{' '}
-                    <span className="font-mono">{formatMissing(card.model)}</span> ·{' '}
+                    <ModelTag model={card.model} t={t} /> ·{' '}
                     <span className="font-mono text-indigo-700 dark:text-indigo-300">
                       {getSourceToolLabel(card.sourceTool, locale)}
                     </span>
