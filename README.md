@@ -20,49 +20,7 @@
 
 Agent Deck shows what your coding agents are actually doing, in real time: which card is running, what is waiting, what is stuck, how many tokens burned, and whether a "done" report was verified against live evidence. Local-first, read-only by default, no telemetry, no cloud, no account.
 
-## Screenshots
-
-All screenshots are captured from Agent Deck's built-in Demo mode with fictional data only (Hebrew RTL, light Liquid Glass theme). No real queue, session, token, or personal data is shown.
-
-### Overview — סקירה
-Host health, the running card, queue totals, alerts and the agent communication map.
-
-![Overview screen in Hebrew, light theme, fictional demo data](docs/screenshots/overview-light.png)
-
-### Queue — תור משימות
-Waiting, running, parked and done cards with budgets, stop conditions and filters.
-
-![Queue board in Hebrew, light theme, fictional demo data](docs/screenshots/queue-light.png)
-
-### Sessions — סשנים וסוכנים
-Session and subagent tree, context fill, tool calls and per-agent model and tokens.
-
-![Sessions and agents in Hebrew, light theme, fictional demo data](docs/screenshots/sessions-light.png)
-
-### Tokens — טוקנים ועלות
-Token totals by card, agent and model, cache hit rate, budgets, burn rate and export.
-
-![Tokens and cost in Hebrew, light theme, fictional demo data](docs/screenshots/tokens-light.png)
-
-### Reports — דוחות ואימות
-Claimed vs verified completion, mismatch queue and the evidence checklist.
-
-![Reports and verification in Hebrew, light theme, fictional demo data](docs/screenshots/reports-light.png)
-
-### Needs me — דורש טיפול
-Open permission prompts, questions, errors, stuck cards and quota warnings in one inbox.
-
-![Needs-me inbox in Hebrew, light theme, fictional demo data](docs/screenshots/needs-me-light.png)
-
-### Metrics — מדדים וגרפים
-Throughput, cycle time, success rate, token trends and activity heatmap.
-
-![Metrics and graphs in Hebrew, light theme, fictional demo data](docs/screenshots/metrics-light.png)
-
-### Settings — הגדרות
-Language, light/dark palettes, fonts, alerts, quotas, messaging routes and collector health.
-
-![Settings in Hebrew, light theme, fictional demo data](docs/screenshots/settings-light.png)
+![Agent Deck demo](docs/screenshots/overview-light.png)
 
 ## Why
 
@@ -175,3 +133,12 @@ MIT — see [LICENSE](LICENSE).
 ## Built by
 
 Agent Deck is built by [optiflow](https://optiflow-ai.maysoft.dev/) — AI automation for service businesses. Our flagship product is [Meshiv](https://meshiv.app/): every customer inquiry answered and followed up on WhatsApp, without learning a new system. Agent Deck is the control deck we built to run our own coding agents without working blind, opened up for everyone.
+
+## Changelog highlights
+
+Every fix and addition is committed, documented here and in [CHANGELOG.md](CHANGELOG.md), and pushed as a new version while we work — the deck improves in the open.
+
+- **Two-lane queues** with lane badges, per-lane + global STOP, and a **Failed column** with reason chips and retry status; failures auto-classify, split and requeue, or park to needs-me.
+- **Model distribution** across providers, **N lanes** by config, **multi-host** collectors, optional **dispatcher** across Mac/VPS/Oracle, and **project isolation** between lanes.
+- **Card version tagging** so stale or superseded cards can be archived safely.
+- Full capabilities list above; section screenshots in `docs/screenshots/`; sanitized queue-runner (bridge) included in the repo with env-based config.
