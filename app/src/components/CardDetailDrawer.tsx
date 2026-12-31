@@ -7,6 +7,7 @@ import {sanitizeCardChanges} from '../lib/quotasAndContext.ts';
 import {LiquidProgressBar, StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
 import {ModelTag, getModelLabel} from './ModelTag.tsx';
 import {ModelSwitchHistory} from './ModelSwitchHistory.tsx';
+import {CardClaimHistory} from './CardClaim.tsx';
 import type {PendingControlModalRequest} from './ControlConfirmModal.tsx';
 
 interface CardDetailDrawerProps {
@@ -226,6 +227,11 @@ export function CardDetailDrawer({
         {/* Model Switch History */}
         <div className="border-t border-[var(--surface-divider)] pt-4">
           <ModelSwitchHistory source={card} t={t} />
+        </div>
+
+        {/* Delta 23: Single-agent claim holder, listeners and timestamped card history */}
+        <div className="border-t border-[var(--surface-divider)] pt-4">
+          <CardClaimHistory claim={card.claim} history={card.history} t={t} />
         </div>
 
         {/* Last Activity, Current Step, Stop Condition */}

@@ -45,6 +45,11 @@
     "heartbeatMs": 15000,
     "maxEvents": 500
   },
+  "cardClaims": {
+    "enabled": true,
+    "leaseMs": 120000,
+    "maxHistory": 2000
+  },
   "waitingAlertMs": 600000,
   "pollMs": 5000,
   "cardPollMs": 10000,

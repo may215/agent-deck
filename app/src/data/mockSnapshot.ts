@@ -82,6 +82,39 @@ const RAW_MOCK_SNAPSHOT: AgentDeckSnapshot = {
       },
       sourceTool: 'opencode',
       hostId: 'mac-studio-local',
+      claim: {
+        cardId: 'card-101',
+        lane: 'main',
+        holder: {agent: 'builder', lane: 'main', pid: 4201, sessionId: 'ses_main_019a'},
+        state: 'active',
+        claimedAt: '2026-12-29T23:36:40Z',
+        heartbeatAt: '2026-12-29T23:49:30Z',
+        expiresAt: '2026-12-29T23:52:00Z',
+        ageMs: 800000,
+        leaseRemainingMs: 150000,
+        renewals: 4,
+        listeners: [{
+          agent: 'reviewer', lane: 'side', pid: 4202, sessionId: null,
+          firstSeenAt: '2026-12-29T23:40:00Z', lastSeenAt: '2026-12-29T23:48:00Z', attempts: 2,
+        }],
+      },
+      history: [
+        {
+          at: '2026-12-29T23:36:40Z', cardId: 'card-101', lane: 'main', type: 'claim_acquired',
+          actor: 'builder', holder: {agent: 'builder', lane: 'main', pid: 4201, sessionId: null},
+          from: null, to: 'main', detail: 'lease_ms:120000',
+        },
+        {
+          at: '2026-12-29T23:37:00Z', cardId: 'card-101', lane: 'main', type: 'started',
+          actor: 'builder', holder: {agent: 'builder', lane: 'main', pid: 4201, sessionId: 'ses_main_019a'},
+          from: null, to: 'started', detail: 'queue',
+        },
+        {
+          at: '2026-12-29T23:40:00Z', cardId: 'card-101', lane: 'side', type: 'claim_denied',
+          actor: 'reviewer', holder: {agent: 'builder', lane: 'main', pid: 4201, sessionId: null},
+          from: null, to: null, detail: 'already_held_by:builder@main',
+        },
+      ],
       permissionPending: {
         id: 'perm-101',
         tool: 'bash: playwright --update-snapshots',
@@ -113,6 +146,31 @@ const RAW_MOCK_SNAPSHOT: AgentDeckSnapshot = {
       verification: null,
       sourceTool: 'claude-code',
       hostId: 'mac-studio-local',
+      claim: {
+        cardId: 'card-102',
+        lane: 'side',
+        holder: {agent: 'reviewer', lane: 'side', pid: 4203, sessionId: null},
+        state: 'expired',
+        claimedAt: '2026-12-29T23:20:00Z',
+        heartbeatAt: '2026-12-29T23:21:00Z',
+        expiresAt: '2026-12-29T23:23:00Z',
+        ageMs: 1000000,
+        leaseRemainingMs: 0,
+        renewals: 0,
+        listeners: [],
+      },
+      history: [
+        {
+          at: '2026-12-29T23:20:00Z', cardId: 'card-102', lane: 'side', type: 'claim_acquired',
+          actor: 'reviewer', holder: {agent: 'reviewer', lane: 'side', pid: 4203, sessionId: null},
+          from: null, to: 'side', detail: 'lease_ms:120000',
+        },
+        {
+          at: '2026-12-29T23:23:00Z', cardId: 'card-102', lane: 'side', type: 'claim_expired',
+          actor: 'watcher', holder: {agent: 'reviewer', lane: 'side', pid: 4203, sessionId: null},
+          from: null, to: null, detail: 'lease_expired',
+        },
+      ],
     },
     {
       id: 'card-103',
@@ -1449,4 +1507,6 @@ const RAW_MOCK_SNAPSHOT: AgentDeckSnapshot = {
 
 const RECONCILED_MOCK = reconcileSnapshotTotals(structuredClone(RAW_MOCK_SNAPSHOT));
 RECONCILED_MOCK.health.checks = RECONCILED_MOCK.configHealth;
+RECONCILED_MOCK.cardClaims = RECONCILED_MOCK.cards.flatMap((c) => (c.claim ? [c.claim] : []));
+RECONCILED_MOCK.cardHistory = RECONCILED_MOCK.cards.flatMap((c) => c.history ?? []);
 export const MOCK_SNAPSHOT: AgentDeckSnapshot = RECONCILED_MOCK;

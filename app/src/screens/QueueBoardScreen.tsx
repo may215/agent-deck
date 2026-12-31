@@ -51,6 +51,8 @@ import {
   type CapsuleTone,
 } from '../components/GlassPrimitives.tsx';
 import {ModelTag} from '../components/ModelTag.tsx';
+import {CardClaimBadge} from '../components/CardClaim.tsx';
+import {deriveClaimOverview} from '../lib/cardClaims.ts';
 
 interface QueueBoardScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -306,6 +308,7 @@ function QueueCardButton({
               {t.laneStuckLabel}
             </span>
           )}
+          <CardClaimBadge claim={card.claim} t={t} />
           {card.hostId && (
             <span className="px-1.5 py-0.5 rounded bg-slate-500/10 font-mono text-[11px] text-slate-700 dark:text-slate-200">
               {getHostDisplayName(snapshot, card.hostId)}
@@ -554,6 +557,7 @@ export function QueueBoardScreen({
     parked: {title: t.columnParked, tone: 'parked'},
     done: {title: t.columnDoneToday, tone: 'verified'},
   };
+  const claimOverview = deriveClaimOverview(snapshot.cards, snapshot.cardClaims ?? []);
 
   return (
     <div className="flex flex-col gap-6">
@@ -620,6 +624,37 @@ export function QueueBoardScreen({
               <X className="h-3.5 w-3.5" />
               <span>{t.clearFilters}</span>
             </button>
+          )}
+        </div>
+
+        {/* Claim monitor strip: single-holder claims, lease states and listeners */}
+        <div
+          data-claim-monitor="true"
+          data-claim-active={claimOverview.active}
+          data-claim-expired={claimOverview.expired}
+          data-claim-listeners={claimOverview.listeners}
+          className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 border border-[var(--glass-rim-subtle)] bg-emerald-500/5 text-xs leading-4 text-slate-700 dark:text-slate-200"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-300" aria-hidden="true" />
+          <span className="font-bold text-slate-900 dark:text-white">{t.claimMonitorTitle}</span>
+          <span className="font-mono tabular-nums">
+            {t.claimMonitorActive}: <strong>{claimOverview.active}</strong>
+          </span>
+          <span aria-hidden="true" className="text-slate-400">·</span>
+          <span className="font-mono tabular-nums">
+            {t.claimMonitorExpired}: <strong>{claimOverview.expired}</strong>
+          </span>
+          <span aria-hidden="true" className="text-slate-400">·</span>
+          <span className="font-mono tabular-nums">
+            {t.claimMonitorListeners}: <strong>{claimOverview.listeners}</strong>
+          </span>
+          {claimOverview.holders.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-slate-400">·</span>
+              <span className="font-mono text-[11px] break-all">
+                {t.claimHolderLabel}: {claimOverview.holders.join(', ')}
+              </span>
+            </>
           )}
         </div>
 

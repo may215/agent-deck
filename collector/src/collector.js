@@ -15,7 +15,7 @@ import {
 export { redact, normalizeRemoteHosts };
 
 export const CONTRACT_VERSION = '1.0.0';
-export const COLLECTOR_VERSION = '1.2.0';
+export const COLLECTOR_VERSION = '1.3.0';
 
 // Bridge progress artifacts read by the collector (fixed safe basenames in
 // queueDir/bridge dir). Same shape/limits as bridge/progress-events.mjs.
@@ -34,6 +34,30 @@ export const PROGRESS_EVENT_TYPES = Object.freeze([
 ]);
 const PROGRESS_EVENT_LINE_MAX = 16384;
 const PROGRESS_HEARTBEAT_MAX_BYTES = 64 * 1024;
+
+// Card claims + history artifacts written by the bridge (fixed safe basenames).
+export const CARD_CLAIMS_FILE = 'card-claims.json';
+export const CARD_HISTORY_FILE = 'card-history.jsonl';
+export const CARD_CLAIMS_MAX_BYTES = 2 * 1024 * 1024;
+export const CARD_HISTORY_MAX_EVENTS = 2000;
+export const CARD_HISTORY_PER_CARD = 100;
+export const CARD_HISTORY_TYPES = Object.freeze([
+  'claim_acquired',
+  'claim_denied',
+  'claim_released',
+  'claim_expired',
+  'started',
+  'done',
+  'failed',
+  'parked',
+  'retrying',
+  'requeued',
+  'rejected',
+  'waiting',
+  'stopped',
+]);
+const CARD_HISTORY_TYPE_SET = new Set(CARD_HISTORY_TYPES);
+
 
 export const LANES = Object.freeze(['main', 'side']);
 
@@ -1375,7 +1399,7 @@ async function readLaneQueue(queueDir, lane) {
   return { queueId, cards };
 }
 
-async function readLane(queueDir, lane, laneNames) {
+async function readLane(queueDir, lane, laneNames, claimArtifacts = null, historyArtifacts = null) {
   const { queueId, cards: rawCards } = await readLaneQueue(queueDir, lane);
   const outbox = await readFirstJson(queueDir, [lane.queueOutbox, ...lane.mirrorQueueOutbox]);
   const currentOutbox = await readFirstJson(queueDir, [lane.outbox, ...lane.mirrorOutbox]);
@@ -1387,11 +1411,17 @@ async function readLane(queueDir, lane, laneNames) {
   const waitingById = collectWaitingEntries(outbox, waitingFile);
   const cards = applyOutboxStatuses(rawCards, outbox, currentOutbox).map((card) => {
     const normalized = normalizeCard(card, lane.name, laneNames);
-    if (normalized.status !== 'waiting') return normalized;
-    const w = waitingById.get(String(normalized.id ?? ''));
-    if (!w) return normalized;
-    return {
+    const id = String(normalized.id ?? '');
+    const withClaim = {
       ...normalized,
+      claim: claimArtifacts?.byCard?.get(id) ?? null,
+      history: historyArtifacts?.byCard?.get(id) ?? [],
+    };
+    if (withClaim.status !== 'waiting') return withClaim;
+    const w = waitingById.get(String(withClaim.id ?? ''));
+    if (!w) return withClaim;
+    return {
+      ...withClaim,
       waitingReason: w.reason,
       waitingSince: w.since,
       waitingBlockedBy: w.blockedBy,
@@ -2161,10 +2191,155 @@ export function readBridgeHeartbeat(queueDir, { now = new Date() } = {}) {
   };
 }
 
+// ---- Card claims + history (read-only, safe) ------------------------------
+function claimText(value, max = 120) {
+  if (value === null || value === undefined || typeof value === 'object') return null;
+  const clean = redact(String(value))
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return null;
+  return clean.length > max ? clean.slice(0, max) : clean;
+}
+
+function claimIso(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString();
+  if (typeof value === 'string' && Number.isFinite(Date.parse(value))) {
+    return new Date(Date.parse(value)).toISOString();
+  }
+  return null;
+}
+
+function claimInt(value, min = 0) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < min) return null;
+  return Math.floor(n);
+}
+
+function sanitizeClaimHolder(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const pid = claimInt(src.pid, 1);
+  return {
+    agent: claimText(src.agent, 60) || 'agent',
+    lane: claimText(src.lane, 40) || 'main',
+    pid,
+    sessionId: claimText(src.sessionId, 120),
+  };
+}
+
+function sanitizeClaimListener(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const holder = sanitizeClaimHolder(raw);
+  const firstSeenAt = claimIso(raw.firstSeenAt);
+  const lastSeenAt = claimIso(raw.lastSeenAt);
+  if (!firstSeenAt || !lastSeenAt) return null;
+  const attempts = claimInt(raw.attempts, 1) ?? 1;
+  return {
+    agent: holder.agent,
+    lane: holder.lane,
+    pid: holder.pid,
+    sessionId: holder.sessionId,
+    firstSeenAt,
+    lastSeenAt,
+    attempts,
+  };
+}
+
+export function readCardClaims(queueDir, { now = new Date(), maxBytes = CARD_CLAIMS_MAX_BYTES } = {}) {
+  const empty = { claims: [], byCard: new Map() };
+  const text = readSafeFixedFileSync(queueDir, CARD_CLAIMS_FILE, maxBytes);
+  if (!text) return empty;
+  let raw;
+  try { raw = JSON.parse(text); } catch { return empty; }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return empty;
+  const entries = raw.claims && typeof raw.claims === 'object' && !Array.isArray(raw.claims)
+    ? Object.entries(raw.claims)
+    : Array.isArray(raw.claims) ? raw.claims.map((c) => [c?.cardId, c]) : [];
+  const nowMsRaw = now instanceof Date ? now.getTime() : typeof now === 'number' ? now : Date.parse(now);
+  const nowMs = Number.isFinite(nowMsRaw) ? nowMsRaw : Date.now();
+  const byCard = new Map();
+  for (const [key, value] of entries) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const cardId = claimText(value.cardId ?? key, 120);
+    if (!cardId) continue;
+    const holder = sanitizeClaimHolder(value.holder);
+    const claimedAt = claimIso(value.claimedAt);
+    const heartbeatAt = claimIso(value.heartbeatAt ?? value.claimedAt);
+    const expiresAt = claimIso(value.expiresAt);
+    if (!claimedAt || !heartbeatAt || !expiresAt) continue;
+    const expiresMs = Date.parse(expiresAt);
+    const active = expiresMs > nowMs;
+    const listeners = Array.isArray(value.listeners)
+      ? value.listeners.map(sanitizeClaimListener).filter(Boolean).slice(0, 10)
+      : [];
+    byCard.set(cardId, {
+      cardId,
+      lane: holder.lane,
+      holder,
+      state: active ? 'active' : 'expired',
+      claimedAt,
+      heartbeatAt,
+      expiresAt,
+      ageMs: Math.max(0, nowMs - Date.parse(claimedAt)),
+      leaseRemainingMs: active ? Math.max(0, expiresMs - nowMs) : 0,
+      renewals: claimInt(value.renewals, 0) ?? 0,
+      listeners,
+    });
+  }
+  const claims = [...byCard.values()].sort((a, b) => String(a.claimedAt).localeCompare(String(b.claimedAt)));
+  return { claims, byCard };
+}
+
+export function readCardHistory(queueDir, {
+  maxBytes = CARD_CLAIMS_MAX_BYTES,
+  maxEvents = CARD_HISTORY_MAX_EVENTS,
+  perCard = CARD_HISTORY_PER_CARD,
+} = {}) {
+  const empty = { events: [], byCard: new Map() };
+  const text = readSafeFixedFileSync(queueDir, CARD_HISTORY_FILE, maxBytes);
+  if (!text) return empty;
+  const lines = text.split('\n').filter((line) => line.trim());
+  const events = [];
+  for (const line of lines.slice(-Math.max(1, maxEvents))) {
+    let raw;
+    try { raw = JSON.parse(line); } catch { continue; }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    if (!CARD_HISTORY_TYPE_SET.has(raw.type)) continue;
+    const cardId = claimText(raw.cardId, 120);
+    if (!cardId) continue;
+    const holderRaw = raw.holder && typeof raw.holder === 'object' && !Array.isArray(raw.holder)
+      ? sanitizeClaimHolder(raw.holder)
+      : null;
+    events.push({
+      at: claimIso(raw.at),
+      cardId,
+      lane: claimText(raw.lane, 40) || holderRaw?.lane || 'main',
+      type: raw.type,
+      actor: claimText(raw.actor, 60),
+      holder: holderRaw,
+      from: claimText(raw.from, 80),
+      to: claimText(raw.to, 80),
+      detail: claimText(raw.detail, 200),
+    });
+  }
+  const byCard = new Map();
+  for (const evt of events) {
+    const list = byCard.get(evt.cardId) || [];
+    list.push(evt);
+    byCard.set(evt.cardId, list);
+  }
+  for (const [id, list] of byCard.entries()) {
+    if (list.length > perCard) byCard.set(id, list.slice(-perCard));
+  }
+  return { events, byCard };
+}
+
 export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date(), lanes = undefined, remoteHosts = undefined, remoteTimeoutMs = undefined } = {}) {
   const laneDefs = normalizeLanes(lanes);
   const laneNames = laneDefs.map((lane) => lane.name);
-  const laneResults = await Promise.all(laneDefs.map((lane) => readLane(queueDir, lane, laneNames)));
+  const claimArtifacts = readCardClaims(queueDir, { now });
+  const historyArtifacts = readCardHistory(queueDir);
+  const laneResults = await Promise.all(laneDefs.map((lane) => readLane(queueDir, lane, laneNames, claimArtifacts, historyArtifacts)));
   const queueCards = laneResults.flatMap((result) => result.cards);
   const stopGlobal = await exists(join(queueDir, 'STOP'));
   const stopLanes = {};
@@ -2243,6 +2418,8 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     sankeyFlows: analytics.sankeyFlows,
     progressEvents: readProgressEvents(queueDir).events,
     bridgeHeartbeat: readBridgeHeartbeat(queueDir, { now }),
+    cardClaims: claimArtifacts.claims,
+    cardHistory: historyArtifacts.events.slice(-200),
   };
 
   // Opt-in remote host pull: no valid `remoteHosts` config => zero network

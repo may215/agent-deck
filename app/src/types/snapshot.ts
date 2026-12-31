@@ -107,6 +107,62 @@ export interface CardVerification {
   testsTotal: number | null;
 }
 
+export type CardClaimState = 'active' | 'expired';
+
+export interface CardClaimHolder {
+  agent: string;
+  lane: string;
+  pid: number | null;
+  sessionId: string | null;
+}
+
+export interface CardClaimListener extends CardClaimHolder {
+  firstSeenAt: string;
+  lastSeenAt: string;
+  attempts: number;
+}
+
+export interface CardClaim {
+  cardId: string;
+  lane: string;
+  holder: CardClaimHolder;
+  state: CardClaimState;
+  claimedAt: string;
+  heartbeatAt: string;
+  expiresAt: string;
+  ageMs: number;
+  leaseRemainingMs: number;
+  renewals: number;
+  listeners: CardClaimListener[];
+}
+
+export type CardHistoryEventType =
+  | 'claim_acquired'
+  | 'claim_denied'
+  | 'claim_released'
+  | 'claim_expired'
+  | 'started'
+  | 'done'
+  | 'failed'
+  | 'parked'
+  | 'retrying'
+  | 'requeued'
+  | 'rejected'
+  | 'waiting'
+  | 'stopped';
+
+export interface CardHistoryEvent {
+  at: string | null;
+  cardId: string;
+  lane: string;
+  type: CardHistoryEventType;
+  actor: string | null;
+  holder: CardClaimHolder | null;
+  from: string | null;
+  to: string | null;
+  detail: string | null;
+}
+
 export interface CardAuditEvent {
   time: string;
   label: string;
@@ -165,6 +221,8 @@ export interface DeckCard {
   lane?: LaneId | null;
   permissionPending?: PendingPermissionRequest | null;
   modelSwitches?: ModelSwitchEvent[] | null;
+  claim?: CardClaim | null;
+  history?: CardHistoryEvent[];
 }
 
 export type SessionStatus = 'busy' | 'idle' | 'error';
@@ -617,4 +675,6 @@ export interface AgentDeckSnapshot {
   collectorDiagnostics?: CollectorDiagnostics;
   progressEvents?: ProgressEvent[];
   bridgeHeartbeat?: BridgeHeartbeat | null;
+  cardClaims?: CardClaim[];
+  cardHistory?: CardHistoryEvent[];
 }

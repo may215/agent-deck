@@ -1377,3 +1377,70 @@ test('recordBridgeDisconnect helper records a disconnect event with reason and r
     cleanup(dir); cleanup(offDir);
   }
 });
+
+test('exclusive card claim: single holder, listener on board, timestamped history and release', async () => {
+  const dir = setupWorkdir();
+  const repo = tempDir('agent-deck-repo-claim-');
+  const stub = await startStub();
+  const nowMs = Date.now();
+  const targetId = 'claimed-by-other';
+  writeJson(path.join(dir, 'card-claims.json'), {
+    version: 1,
+    updatedAt: new Date(nowMs).toISOString(),
+    claims: {
+      [targetId]: {
+        cardId: targetId,
+        holder: { agent: 'other-agent', lane: 'main', pid: process.pid, sessionId: null },
+        tokenHash: 'a'.repeat(64),
+        claimedAt: new Date(nowMs).toISOString(),
+        heartbeatAt: new Date(nowMs).toISOString(),
+        expiresAt: new Date(nowMs + 600000).toISOString(),
+        renewals: 0,
+        listeners: [],
+      },
+    },
+  });
+  const bridge = startBridge({ dir, base: stub.base, allowedDirs: [repo] });
+  try {
+    writeJson(path.join(dir, 'queue-main.json'), {
+      queue_id: 'q-claim-own',
+      cards: [card('claim-free', repo, 250, { agent: 'builder' })],
+    });
+    const report = await waitReport(dir, 'main', 'claim-free', ['done']);
+    assert.equal(report.state, 'done');
+    const readHistory = () => fs.readFileSync(path.join(dir, 'card-history.jsonl'), 'utf8')
+      .split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const own = readHistory().filter((e) => e.cardId === 'claim-free');
+    assert.deepEqual(own.map((e) => e.type), ['claim_acquired', 'started', 'done', 'claim_released']);
+    assert.ok(own.every((e) => Number.isFinite(Date.parse(e.at))));
+    assert.equal(own[0].holder.agent, 'builder');
+    assert.ok(own[2].holder.sessionId && own[2].holder.sessionId.includes('ses_stub_'));
+    const storeAfter = readJson(path.join(dir, 'card-claims.json'));
+    assert.equal(storeAfter.claims['claim-free'], undefined);
+    assert.equal(storeAfter.claims[targetId].holder.agent, 'other-agent');
+
+    writeJson(path.join(dir, 'queue-side.json'), {
+      queue_id: 'q-claim-blocked',
+      cards: [card(targetId, repo, 100, { agent: 'reviewer' })],
+    });
+    const waiting = await waitFor(() => {
+      const w = readJson(path.join(dir, 'waiting-side.json'));
+      return (w?.waiting || []).find((x) => x.id === targetId && x.reason === 'card_claimed') || null;
+    });
+    assert.equal(waiting.reason, 'card_claimed');
+    assert.equal(waiting.blocked_by.lane, 'main');
+    const store = readJson(path.join(dir, 'card-claims.json'));
+    assert.equal(store.claims[targetId].holder.agent, 'other-agent');
+    assert.equal(store.claims[targetId].listeners.some((l) => l.agent === 'reviewer' && l.lane === 'side'), true);
+    assert.equal(fs.existsSync(path.join(dir, 'reports', `side-${targetId}.json`)), false);
+    const denied = readHistory().filter((e) => e.cardId === targetId && e.type === 'claim_denied');
+    assert.equal(denied.length, 1);
+    assert.equal(denied[0].holder.agent, 'other-agent');
+    // Raw claim token never appears in history or mirrored claim file.
+    assert.equal(fs.readFileSync(path.join(dir, 'card-history.jsonl'), 'utf8').includes('"token"'), false);
+  } finally {
+    await bridge.stop();
+    await stub.close();
+    cleanup(dir); cleanup(repo);
+  }
+});

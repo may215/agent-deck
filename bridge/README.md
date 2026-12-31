@@ -14,10 +14,12 @@ outbox/state/report files that the Agent Deck collector reads (read-only).
 | `dispatcher.mjs` | Optional task dispatcher (off by default): routes source queue cards into lanes |
 | `failure-triage.mjs` | Automatic failure triage: classify, split budget cards, retry transient, park with evidence |
 | `progress-events.mjs` | Immediate progress events (`progress-events.jsonl`), atomic heartbeat, replay reader |
+| `card-claims.mjs` | Exclusive card claims (`card-claims.json`), lease watcher, listeners and timestamped `card-history.jsonl` |
 | `queue-runner.test.mjs` | Regression tests against a local stub API |
 | `dispatcher.test.mjs` | Dispatcher routing, safety and idempotency tests |
 | `failure-triage.test.mjs` | Failure classification, split, retry, parking, audit lineage and redaction tests |
 | `progress-events.test.mjs` | Progress event log, dedupe, replay, redaction, heartbeat and disabled no-op tests |
+| `card-claims.test.mjs` | Exclusive single-holder claims, denials/listeners, renew/release, expiry watcher, history timestamps, redaction and disabled no-op tests |
 
 ## Install
 
@@ -60,6 +62,9 @@ Environment variables override config values:
 | `AGENT_DECK_BRIDGE_WAITING_ALERT_MS` | `600000` (10 min) | Waiting-without-run alert threshold in ms; at/after it a waiting card is alerted with its reason (`waiting-<lane>.json` + queue-outbox `alerts`) and overdue retries / orphaned processed cards recover automatically |
 | `AGENT_DECK_BRIDGE_PROGRESS_EVENTS` | unset (config) | `1`/`true` or `0`/`false` override for `progressEvents.enabled`; disabled writes zero progress event/heartbeat files |
 | `AGENT_DECK_BRIDGE_HEARTBEAT_MS` | `15000` | Heartbeat write interval in ms for `progress-heartbeat.json` |
+| `AGENT_DECK_BRIDGE_CARD_CLAIMS` | unset (config) | `1`/`true` or `0`/`false` override for `cardClaims.enabled`; disabled writes no claim/history files and keeps legacy behavior |
+| `AGENT_DECK_BRIDGE_CLAIM_LEASE_MS` | `120000` | Claim lease duration in ms (clamped 5000..3600000), renewed on every card poll while running |
+| `AGENT_DECK_BRIDGE_CLAIM_HISTORY_MAX` | `2000` | Max events kept in `card-history.jsonl` (oldest compacted atomically) |
 
 Secrets are read only from the password file and are never written to logs,
 reports, outbox files, state or config examples.
@@ -320,3 +325,64 @@ an orphaned `processed` card with no report (crash between `markProcessed` and
 report write) is un-marked with reason `processed_without_result` and runs, and
 a card blocked by a live lock runs as soon as the holder releases it. STOP
 still pauses lanes without overriding the pause.
+
+## Exclusive card claims & history (Delta 23, on by default)
+
+`card-claims.mjs` implements an original single-holder lease mechanism
+(inspired by common claim/holder/watcher patterns, written from scratch for
+Agent Deck). Artifacts are fixed safe basenames in the bridge directory:
+
+- `card-claims.json` — `{version, updatedAt, claims: {[cardId]: {cardId, holder,
+  tokenHash, claimedAt, heartbeatAt, expiresAt, renewals, listeners}}}`.
+  The raw claim token is returned only to the holder; only its SHA-256 hash is
+  stored and it is never exposed to the collector or the deck.
+- `card-history.jsonl` — append-only timestamped card history, one JSON object
+  per line: `{at, cardId, lane, type, actor, holder, from, to, detail}`.
+  Types: `claim_acquired`, `claim_denied`, `claim_released`, `claim_expired`,
+  `started`, `done`, `failed`, `parked`, `retrying`, `requeued`, `rejected`,
+  `waiting`, `stopped`.
+- `locks/card-claims.lock` — short-lived O_EXCL lock guarding read-modify-write
+  (stale after 5 s), so two processes or lanes cannot both acquire a card.
+
+```json
+{
+  "cardClaims": {
+    "enabled": true,
+    "leaseMs": 120000,
+    "maxHistory": 2000
+  }
+}
+```
+
+Behavior:
+
+- **One agent only:** the runner acquires the claim after the lane/directory
+  locks and before starting the card. If another holder already owns the card,
+  the runner releases its locks, leaves the card pending and reports it as
+  waiting with reason `card_claimed` (with the holder lane) until the claim is
+  released or expires.
+- **Holder and listeners:** the claim records `holder: {agent, lane, pid,
+  sessionId}`; the session id is attached after session creation. A denied
+  claimant is registered in `listeners[]` (deduped by agent/lane/pid with
+  `firstSeenAt`, `lastSeenAt`, `attempts`; `claim_denied` history is debounced
+  to once per 30 s per listener). The board shows the holder and listeners.
+- **Watcher / lease:** while a card runs, every poll renews the lease
+  (`heartbeatAt`, `expiresAt`, `renewals++`). If renewal fails the runner
+  interrupts the session and fails the card with `claim_lost:<reason>`. At the
+  start of every lane tick the watcher sweeps expired leases, removes them and
+  records `claim_expired` (`actor: watcher`), freeing the card for one new
+  holder. Release happens in `finally` on every outcome and records
+  `claim_released`.
+- **History with timestamps:** the runner also appends `started`, the terminal
+  state (`done`/`failed`/`parked`/`retrying`/`requeued`/`stopped`), `rejected`
+  and deduped `waiting` events with redacted/truncated detail. Secrets in
+  detail/actor/holder are redacted; history is capped to `maxHistory` newest
+  events (and 2 MiB) via atomic rewrite.
+- **Off switch:** `cardClaims.enabled: false` (or
+  `AGENT_DECK_BRIDGE_CARD_CLAIMS=0`) writes zero claim/history files and keeps
+  legacy runner behavior unchanged.
+- **Collector/deck:** the collector reads `card-claims.json` and
+  `card-history.jsonl` with the same safe fixed-basename rules (2 MiB cap,
+  symlinks ignored, malformed skipped, redacted) and computes active/expired
+  state from timestamps. Each card gets `claim` + `history`; the snapshot adds
+  top-level `cardClaims` and `cardHistory`.

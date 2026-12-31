@@ -3,7 +3,13 @@ import type {
   AgentDeckSnapshot,
   AgentSession,
   BridgeHeartbeat,
+  CardClaim,
+  CardClaimHolder,
+  CardClaimListener,
+  CardClaimState,
   CardFailure,
+  CardHistoryEvent,
+  CardHistoryEventType,
   CardVerification,
   DailyTotal,
   DeckAlert,
@@ -64,6 +70,8 @@ export interface CollectorSnapshot {
   // Card 18 additive fields; absent on older collectors.
   progressEvents?: unknown;
   bridgeHeartbeat?: unknown;
+  cardClaims?: unknown;
+  cardHistory?: unknown;
 }
 
 export function isCollectorSnapshot(value: unknown): value is CollectorSnapshot {
@@ -250,6 +258,93 @@ function mapTokens(raw: unknown): TokenBreakdown | null {
   };
 }
 
+const CARD_HISTORY_EVENT_TYPES: readonly CardHistoryEventType[] = [
+  'claim_acquired', 'claim_denied', 'claim_released', 'claim_expired',
+  'started', 'done', 'failed', 'parked', 'retrying', 'requeued',
+  'rejected', 'waiting', 'stopped',
+];
+const CARD_HISTORY_EVENT_SET = new Set<string>(CARD_HISTORY_EVENT_TYPES);
+
+function claimStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function mapClaimHolder(value: unknown): CardClaimHolder | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const agent = claimStringOrNull(raw.agent);
+  const lane = claimStringOrNull(raw.lane);
+  if (!agent || !lane) return null;
+  const pid = typeof raw.pid === 'number' && Number.isFinite(raw.pid) && raw.pid > 0 ? Math.floor(raw.pid) : null;
+  return {agent, lane, pid, sessionId: claimStringOrNull(raw.sessionId)};
+}
+
+function mapClaimListener(value: unknown): CardClaimListener | null {
+  const holder = mapClaimHolder(value);
+  if (!holder) return null;
+  const raw = value as Record<string, unknown>;
+  const firstSeenAt = claimStringOrNull(raw.firstSeenAt);
+  const lastSeenAt = claimStringOrNull(raw.lastSeenAt);
+  if (!firstSeenAt || !lastSeenAt) return null;
+  const attempts = typeof raw.attempts === 'number' && Number.isFinite(raw.attempts) && raw.attempts > 0
+    ? Math.floor(raw.attempts)
+    : 1;
+  return {...holder, firstSeenAt, lastSeenAt, attempts};
+}
+
+export function mapCardClaim(value: unknown): CardClaim | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const cardId = claimStringOrNull(raw.cardId);
+  const holder = mapClaimHolder(raw.holder);
+  const state = raw.state === 'active' || raw.state === 'expired' ? (raw.state as CardClaimState) : null;
+  const claimedAt = claimStringOrNull(raw.claimedAt);
+  const heartbeatAt = claimStringOrNull(raw.heartbeatAt);
+  const expiresAt = claimStringOrNull(raw.expiresAt);
+  if (!cardId || !holder || !state || !claimedAt || !heartbeatAt || !expiresAt) return null;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+  const listeners = Array.isArray(raw.listeners)
+    ? raw.listeners.map(mapClaimListener).filter((l): l is CardClaimListener => Boolean(l)).slice(0, 10)
+    : [];
+  return {
+    cardId,
+    lane: claimStringOrNull(raw.lane) ?? holder.lane,
+    holder,
+    state,
+    claimedAt,
+    heartbeatAt,
+    expiresAt,
+    ageMs: num(raw.ageMs),
+    leaseRemainingMs: num(raw.leaseRemainingMs),
+    renewals: Math.floor(num(raw.renewals)),
+    listeners,
+  };
+}
+
+export function mapCardHistory(value: unknown): CardHistoryEvent[] {
+  if (!Array.isArray(value)) return [];
+  const out: CardHistoryEvent[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const cardId = claimStringOrNull(raw.cardId);
+    if (!cardId || typeof raw.type !== 'string' || !CARD_HISTORY_EVENT_SET.has(raw.type)) continue;
+    const holder = mapClaimHolder(raw.holder);
+    out.push({
+      at: claimStringOrNull(raw.at),
+      cardId,
+      lane: claimStringOrNull(raw.lane) ?? holder?.lane ?? '',
+      type: raw.type as CardHistoryEventType,
+      actor: claimStringOrNull(raw.actor),
+      holder,
+      from: claimStringOrNull(raw.from),
+      to: claimStringOrNull(raw.to),
+      detail: claimStringOrNull(raw.detail),
+    });
+  }
+  return out.slice(-100);
+}
+
 function mapCard(raw: Record<string, unknown>): DeckCard {
   const tokens = mapTokens(raw.tokens);
   const status = (['waiting', 'running', 'parked', 'done'].includes(String(raw.status))
@@ -284,6 +379,8 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
     audit: null,
     lane: normalizeLane(raw.lane),
     modelSwitches: mapModelSwitches(raw.modelSwitches),
+    claim: mapCardClaim(raw.claim),
+    history: mapCardHistory(raw.history),
   };
 }
 
@@ -836,6 +933,10 @@ export function applyCollectorSnapshot(base: AgentDeckSnapshot, collector: Colle
     // Live progress log + bridge heartbeat replace any demo values entirely.
     progressEvents: mapProgressEvents(collector.progressEvents),
     bridgeHeartbeat: mapBridgeHeartbeat(collector.bridgeHeartbeat),
+    cardClaims: Array.isArray(collector.cardClaims)
+      ? collector.cardClaims.map(mapCardClaim).filter((c): c is CardClaim => Boolean(c))
+      : [],
+    cardHistory: mapCardHistory(collector.cardHistory),
     totals: {
       today: {
         tokens: collector.totals.tokensToday,

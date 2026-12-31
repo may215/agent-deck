@@ -1,7 +1,7 @@
 {
   "name": "agent-deck-for-opencode",
   "private": false,
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Live, read-only iOS 26 Liquid Glass control deck for OpenCode AI-agent work.",
   "license": "MIT",
   "type": "module",

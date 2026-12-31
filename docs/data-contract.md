@@ -54,6 +54,12 @@ Model data rules:
 - `modelSwitches: null` or omitted = no source -> UI shows the localized "Unknown — no model history source" state. `modelSwitches: []` = source present with no switches -> UI shows the localized "No model switches recorded" state. Never infer switches from `model`.
 - Malformed entries (non-objects) are ignored, non-string/empty fields become `null`, and source order is preserved.
 
+Card claims & history (Delta 23, additive):
+- `cardClaimState`: `active | expired` computed from `expiresAt` vs collector time; never guessed.
+- Card `claim`: `{cardId, lane, holder: {agent, lane, pid, sessionId}, state, claimedAt, heartbeatAt, expiresAt, ageMs, leaseRemainingMs, renewals, listeners: [{agent, lane, pid, sessionId, firstSeenAt, lastSeenAt, attempts}]}` or `null` when there is no claim source. Raw claim tokens/hashes never appear in the snapshot.
+- Card `history`: chronological array of timestamped events `{at: ISO|null, cardId, lane, type, actor, holder, from, to, detail}` where `type` is one of `claim_acquired | claim_denied | claim_released | claim_expired | started | done | failed | parked | retrying | requeued | rejected | waiting | stopped`. Missing `at` renders as localized Unknown, never invented; malformed events are dropped.
+- Top-level `cardClaims[]` and `cardHistory[]` mirror the bridge artifacts (`card-claims.json`, `card-history.jsonl`) read-only with the same fixed-basename, 2 MiB cap, symlink-safe and redaction rules as other bridge artifacts.
+
 Rules:
 - Read-only v1: no endpoint mutates queue, STOP, sessions, or files.
 - Secrets never appear: no API keys, passwords, env values; collector redacts secret patterns in report/tool text.

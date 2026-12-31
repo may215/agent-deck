@@ -1,6 +1,6 @@
 # Agent Deck Collector
 Local read-only Node collector. Zero dependencies, Node 20+.
-Collector `1.2.0` adds immediate progress events over SSE, stream heartbeat, reconnect without duplicates (`Last-Event-ID`/`since`) and `/api/events` replay; see "Progress events + heartbeat" below.
+Collector `1.3.0` adds exclusive card claim and timestamped card history artifacts (Delta 23, see "Card claims + history" below); `1.2.0` added immediate progress events over SSE, stream heartbeat, reconnect without duplicates (`Last-Event-ID`/`since`) and `/api/events` replay.
 
 ```bash
 AGENT_DECK_QUEUE_DIR=/path/to/queue npm start
@@ -225,3 +225,24 @@ Mapping rules:
   whose report/outbox is `done` are not resurrected as failures.
 - All triage-derived text (reason, evidence, errors, audit refs) is passed
   through `redact()` and truncated; secrets and prompts never appear.
+
+## Card claims + history (read-only bridge artifacts)
+
+Collector `1.3.0` reads two optional fixed safe basenames from the queue/bridge
+directory: `card-claims.json` and `card-history.jsonl` (2 MiB cap, symlinks /
+non-regular files never followed, malformed entries skipped, secrets redacted,
+claim token hashes never exposed).
+
+- Each queue card gains additive `claim`: `{cardId, lane, holder: {agent, lane,
+  pid, sessionId}, state: 'active' | 'expired', claimedAt, heartbeatAt,
+  expiresAt, ageMs, leaseRemainingMs, renewals, listeners: [{agent, lane, pid,
+  sessionId, firstSeenAt, lastSeenAt, attempts}]}` or `null` when no source.
+  State is computed honestly from `expiresAt` vs the collector clock; an
+  expired lease is shown as `expired`, never as active.
+- Each queue card gains additive `history`: chronological array of `{at,
+  cardId, lane, type, actor, holder, from, to, detail}` (newest capped at 100
+  per card; unknown types / malformed lines / missing card ids skipped).
+- Top-level snapshot gains `cardClaims` (all current claims, including expired)
+  and `cardHistory` (newest 200 events).
+- Missing artifacts are zero-safe: every card gets `claim: null` and
+  `history: []`, and all existing snapshot fields stay unchanged.

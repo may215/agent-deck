@@ -37,6 +37,16 @@ import {
   triageFailure,
 } from './failure-triage.mjs';
 import {
+  DEFAULT_CARD_CLAIMS_CONFIG,
+  acquireCardClaim,
+  appendCardHistory,
+  normalizeCardClaimsConfig,
+  releaseCardClaim,
+  renewCardClaim,
+  sweepExpiredClaims,
+  updateClaimSession,
+} from './card-claims.mjs';
+import {
   DEFAULT_PROGRESS_EVENTS_CONFIG,
   appendProgressEvent,
   normalizeProgressEventsConfig,
@@ -79,6 +89,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   }),
   failureTriage: DEFAULT_FAILURE_TRIAGE_CONFIG,
   progressEvents: DEFAULT_PROGRESS_EVENTS_CONFIG,
+  cardClaims: DEFAULT_CARD_CLAIMS_CONFIG,
 });
 
 export const LANES = Object.freeze({
@@ -501,6 +512,7 @@ export function loadConfig(env = process.env, argv = process.argv) {
     dispatcher: normalizeDispatcherConfig(raw.dispatcher, env),
     failureTriage: normalizeFailureTriageConfig(raw.failureTriage, env),
     progressEvents: normalizeProgressEventsConfig(raw.progressEvents, env),
+    cardClaims: normalizeCardClaimsConfig(raw.cardClaims, env),
   };
 }
 
@@ -661,6 +673,53 @@ function writeReport(lane, id, out) {
   const c = cfg();
   const payload = sanitizeReport({ ...out, lane: lane.name }, c.filters);
   for (const p of reportPaths(lane, id)) writeJson(p, payload);
+}
+
+// --- Card claims & history ------------------------------------------------
+function claimConfig() { return normalizeCardClaimsConfig(cfg().cardClaims, {}); }
+function recordCardEvent(lane, card, type, extra = {}) {
+  const c = cfg();
+  if (c.cardClaims && c.cardClaims.enabled === false) return null;
+  const agent = card?.agent || 'agent';
+  return appendCardHistory(c.dir, {
+    at: now(),
+    cardId: extra.cardId ?? card?.id,
+    lane: lane.name,
+    type,
+    actor: extra.actor ?? agent,
+    holder: extra.holder !== undefined ? extra.holder : {
+      agent, lane: lane.name, pid: process.pid, sessionId: extra.sessionId ?? null,
+    },
+    from: extra.from ?? null,
+    to: extra.to ?? null,
+    detail: extra.detail ?? null,
+  }, c.cardClaims);
+}
+function tryAcquireClaim(lane, card) {
+  const c = cfg();
+  return acquireCardClaim(c.dir, {
+    cardId: card.id,
+    lane: lane.name,
+    agent: card.agent || 'agent',
+    pid: process.pid,
+    sessionId: null,
+    now: Date.now(),
+    config: c.cardClaims,
+  });
+}
+function releaseClaimFor(card, claimRes, reason = 'finished') {
+  if (!claimRes || !claimRes.ok || !claimRes.token) return;
+  const c = cfg();
+  try {
+    releaseCardClaim(c.dir, { cardId: card.id, token: claimRes.token, reason, now: Date.now(), config: c.cardClaims });
+  } catch {}
+}
+function claimWaitingHolder(claimRes, cardId = null) {
+  const h = claimRes?.holder || {};
+  return { lane: h.lane ?? null, card_id: cardId, agent: h.agent ?? null };
+}
+function claimWaitingReason(claimRes) {
+  return claimRes?.reason === 'already_claimed' ? 'card_claimed' : (claimRes?.reason || 'card_claimed');
 }
 
 function sanitizeWaitingSince(raw) {
@@ -968,6 +1027,18 @@ function reportWaiting(lane, card, holder, reason) {
   if (!waitingLogKeys.has(key)) {
     waitingLogKeys.add(key);
     log(lane.name, `card ${card.id} waiting (${reason}) held_by=${holder?.lane || '?'}/${holder?.card_id || '?'}`);
+    const h = holder && (holder.agent || holder.lane) ? {
+      agent: holder.agent || 'agent',
+      lane: holder.lane || lane.name,
+      pid: holder.pid ?? null,
+      sessionId: null,
+    } : null;
+    recordCardEvent(lane, card, 'waiting', {
+      actor: holder?.agent || 'bridge',
+      holder: h,
+      to: 'waiting',
+      detail: `${reason}:${holder?.lane || '?'}/${holder?.card_id || '?'}`,
+    });
   }
   return {
     id: card.id,
@@ -1007,6 +1078,7 @@ function rejectCard(card, lane, state, reason, error) {
   writeLaneOutbox(lane, out);
   writeReport(lane, reportId, out);
   log(lane.name, `card ${rawId} rejected (${reason})`);
+  recordCardEvent(lane, card, 'rejected', { cardId: rawId, actor: 'bridge', holder: null, to: 'rejected', detail: reason });
   return out;
 }
 
@@ -1024,7 +1096,7 @@ function rejectedOutcomeEvent(lane, out) {
 }
 
 // --- Card execution -------------------------------------------------------
-async function runCard(card, lane) {
+async function runCard(card, lane, claimRes = null) {
   const c = cfg();
   const timeoutMs = Math.min(
     Math.max(Number(card.timeout_minutes ?? c.defaultTimeoutMinutes), c.minTimeoutMinutes),
@@ -1055,6 +1127,9 @@ async function runCard(card, lane) {
   const sessionId = created?.data?.id ?? created?.id;
   if (!sessionId) throw new Error('session create returned no id');
   out.session_id = sessionId;
+  if (claimRes?.ok && claimRes.token) {
+    updateClaimSession(c.dir, { cardId: card.id, token: claimRes.token, sessionId, now: Date.now(), config: c.cardClaims });
+  }
   out.state = 'sending-prompt';
   out.updated_at = now();
   writeLaneOutbox(lane, out);
@@ -1076,6 +1151,15 @@ async function runCard(card, lane) {
     try { active = (await api('GET', '/api/session/active'))?.data ?? {}; } catch {}
     try { info = (await api('GET', `/api/session/${sessionId}`))?.data ?? null; } catch {}
     const isActive = Object.prototype.hasOwnProperty.call(active, sessionId);
+    if (claimRes?.ok && claimRes.token) {
+      const renewed = renewCardClaim(c.dir, { cardId: card.id, token: claimRes.token, now: Date.now(), config: c.cardClaims });
+      if (!renewed.ok && !renewed.disabled) {
+        try { await api('POST', `/api/session/${sessionId}/interrupt`, {}); } catch {}
+        out.state = 'failed';
+        out.error = `claim_lost:${renewed.reason || 'unknown'}`;
+        break;
+      }
+    }
     out.updated_at = now();
     out.outcome = info?.outcome ?? null;
     out.tokens = filterTokens(info?.tokens);
@@ -1238,7 +1322,7 @@ function cardOutcomeEvent(card, lane, out, final) {
   };
 }
 
-async function runOne(card, lane, state, scope = 'queue') {
+async function runOne(card, lane, state, scope = 'queue', claimRes = null) {
   const c = cfg();
   emitProgressEvent({
     type: 'card_started',
@@ -1250,9 +1334,10 @@ async function runOne(card, lane, state, scope = 'queue') {
   });
   markProcessed(state, card.id);
   saveState(lane, state);
+  recordCardEvent(lane, card, 'started', { detail: scope });
   let out;
   try {
-    out = await runCard(card, lane);
+    out = await runCard(card, lane, claimRes);
   } catch (err) {
     out = {
       id: card.id,
@@ -1269,6 +1354,21 @@ async function runOne(card, lane, state, scope = 'queue') {
     log(lane.name, `card ${card.id} failed: ${short(err, c.filters.maxErrorChars)}`);
   }
   const final = applyFailureTriage(card, lane, state, out);
+  const finalState = final?.state ?? out.state;
+  const histType = finalState === 'done' ? 'done'
+    : finalState === 'parked' ? 'parked'
+    : finalState === 'retrying' ? 'retrying'
+    : finalState === 'requeued-split' ? 'requeued'
+    : finalState === 'stopped' ? 'stopped'
+    : 'failed';
+  const detail = finalState === 'failed'
+    ? short(out.error ?? out.limit_reason ?? out.reason ?? finalState, c.filters.maxErrorChars)
+    : final?.triage?.reason ?? out.limit_reason ?? null;
+  recordCardEvent(lane, card, histType, {
+    sessionId: out.session_id ?? null,
+    to: finalState,
+    detail,
+  });
   return { result: final, outcome: cardOutcomeEvent(card, lane, out, final) };
 }
 
@@ -1305,6 +1405,11 @@ async function tickLane(lane, state) {
   const queue = readLaneQueue(lane);
   const cards = Array.isArray(queue?.cards) ? queue.cards : [];
   emitStopTransitions(lane);
+  try {
+    sweepExpiredClaims(cfg().dir, { now: Date.now(), config: cfg().cardClaims });
+  } catch (err) {
+    log(lane.name, `claim sweep error: ${short(err, cfg().filters.maxErrorChars)}`);
+  }
 
   if (queue && (queue.queueId || cards.length > 0)) {
     const summary = readQueueSummary(lane, queue.queueId ?? null);
@@ -1407,14 +1512,24 @@ async function tickLane(lane, state) {
         summary.waiting.push(entry);
         continue;
       }
+      const claimRes = tryAcquireClaim(lane, card);
+      if (!claimRes.ok) {
+        releaseFileLock(dirLock);
+        releaseFileLock(laneLock);
+        const entry = annotateWaiting(lane, state, card, reportWaiting(lane, card, claimWaitingHolder(claimRes, card.id), claimWaitingReason(claimRes)), nowMs);
+        pushAlert(entry);
+        summary.waiting.push(entry);
+        continue;
+      }
       if (clearWaitingSince(state, id)) saveState(lane, state);
       let result;
       let outcome = null;
       try {
-        const ran = await runOne(card, lane, state, 'queue');
+        const ran = await runOne(card, lane, state, 'queue', claimRes);
         result = ran.result;
         outcome = ran.outcome;
       } finally {
+        releaseClaimFor(card, claimRes, 'finished');
         releaseFileLock(dirLock);
         releaseFileLock(laneLock);
       }
@@ -1467,10 +1582,26 @@ async function tickLane(lane, state) {
     writeLaneOutbox(lane, out);
     return;
   }
+  const inboxClaim = tryAcquireClaim(lane, card);
+  if (!inboxClaim.ok) {
+    releaseFileLock(dirLock);
+    releaseFileLock(laneLock);
+    const w = reportWaiting(lane, card, claimWaitingHolder(inboxClaim, card.id), claimWaitingReason(inboxClaim));
+    writeWaiting(lane, [w]);
+    const out = {
+      id: card.id, title: short(card.title, cfg().filters.maxTitleChars), lane: lane.name,
+      directory: card.directory, project: projectFromDirectory(card.directory),
+      state: 'waiting', reason: claimWaitingReason(inboxClaim),
+      blocked_by: w.blocked_by, updated_at: now(),
+    };
+    writeLaneOutbox(lane, out);
+    return;
+  }
   try {
-    const ran = await runOne(card, lane, state, 'inbox');
+    const ran = await runOne(card, lane, state, 'inbox', inboxClaim);
     if (ran.outcome) emitProgressEvent(ran.outcome);
   } finally {
+    releaseClaimFor(card, inboxClaim, 'finished');
     releaseFileLock(dirLock);
     releaseFileLock(laneLock);
   }
@@ -1526,6 +1657,7 @@ export function startBridge(config = loadConfig()) {
     dispatcher: normalizeDispatcherConfig(config?.dispatcher, {}),
     failureTriage: normalizeFailureTriageConfig(config?.failureTriage, {}),
     progressEvents: normalizeProgressEventsConfig(config?.progressEvents, {}),
+    cardClaims: normalizeCardClaimsConfig(config?.cardClaims, {}),
   };
   ACTIVE = normalized;
   AUTH = null;

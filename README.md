@@ -3,7 +3,7 @@
 # Agent Deck
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-4f46e5.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.4.0-6366f1.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.6.0-6366f1.svg)](CHANGELOG.md)
 [![Tests](https://img.shields.io/badge/tests-everything%20covered-22c55e.svg)](docs/testing.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg?logo=node.js&logoColor=white)](docs/install.md)
 [![OpenCode](https://img.shields.io/badge/adapter-OpenCode-312e81.svg)](docs/adapters.md)
@@ -74,6 +74,7 @@ Coding agents work blind spots into your day: a queue sits empty for hours, a st
 - **Live overview** — host health, now-running card, queue counts, alerts, stale-data honesty banner, agent communication map with information-transfer animation.
 - **Immediate progress events (no sampling lag)** — the bridge appends an event the moment a card starts, finishes, fails, gets stuck, the queue empties, STOP is set or the bridge disconnects, plus a fresh heartbeat. The collector pushes new events over SSE (`event: progress` with ids, followed by a refreshed snapshot) and a stream heartbeat; the deck updates live, shows the localized Progress Events log with heartbeat alive/age, and falls back to polling only if the stream drops. Reconnect uses `Last-Event-ID`/`since` so missed events replay without duplicates, and `/api/events?since=<seq>` serves the event log for replay.
 - **Queue board** — waiting / running / parked (needs decision) / done, cards glide between columns, filters and search, card detail drawer with budgets, stop condition, report and verification evidence. Two-lane queues (main + side) with per-lane and global STOP state.
+- **Exclusive card claim & history (Delta 23)** — one agent holds a card at a time via an atomic lease in the bridge (`card-claims.json`), with holder (agent/lane/pid/session), lease renewal and an expiry watcher; a second claimant is denied and shown as a listener. Every claim, denial, release, expiry and card lifecycle event is appended with timestamps to `card-history.jsonl`. The collector reads both artifacts safely (fixed basenames, 2 MiB cap, symlink-safe, redacted, token hashes never exposed) and the deck shows a Claim Monitor strip, holder/lease/listener badges on queue cards, and a full timestamped Card Claim & History panel in the card drawer (HE/EN, accessible).
 - **Sessions & subagents** — tree, execution waterfall, context %, last tool call, per-agent provider + model and tokens. Working across many models? See the full distribution: sessions, tokens and cost per model, model switches in history.
 - **Needs-me inbox** — permission prompts, questions, errors, stuck cards and quota warnings in one place, oldest first, with snooze, mark-seen and copy.
 - **Stuck & loop detection** — empty queue, STOP deadlock, no-progress cards, repeated tool loops, context near full.
@@ -132,7 +133,11 @@ Full guide: [docs/install.md](docs/install.md). API and data contract: [docs/api
 
 ### Live stream & event log
 
-The collector (v1.2.0+) exposes `GET /api/stream` for SSE (snapshot changes + immediate `event: progress` frames with `id`, `: heartbeat <at>` comments) and `GET /api/events?since=<seq>` for replay (`{events, latestSeq}`), both read-only with the same auth as `/api/*`. Pass `Last-Event-ID` or `?since=<seq>` to replay missed events without duplicates; the bridge's event log (`progress-events.jsonl`) and heartbeat (`progress-heartbeat.json`) live in the bridge directory. Details: [collector/README.md](collector/README.md) and [bridge/README.md](bridge/README.md).
+The collector (v1.3.0+) exposes `GET /api/stream` for SSE (snapshot changes + immediate `event: progress` frames with `id`, `: heartbeat <at>` comments) and `GET /api/events?since=<seq>` for replay (`{events, latestSeq}`), both read-only with the same auth as `/api/*`. Pass `Last-Event-ID` or `?since=<seq>` to replay missed events without duplicates; the bridge's event log (`progress-events.jsonl`) and heartbeat (`progress-heartbeat.json`) live in the bridge directory. Details: [collector/README.md](collector/README.md) and [bridge/README.md](bridge/README.md).
+
+### Card claims & history
+
+The bridge claims each card exclusively before running it (`bridge/card-claims.mjs`): `card-claims.json` holds the current holder, lease timestamps, renewal count and listeners; `card-history.jsonl` is append-only timestamped history (`claim_acquired`, `claim_denied`, `claim_released`, `claim_expired`, `started`, `done`, `failed`, `parked`, `retrying`, `requeued`, `rejected`, `waiting`, `stopped`). Tokens are stored only as SHA-256 hashes. The collector exposes `claim`/`history` per card plus top-level `cardClaims`/`cardHistory`; the deck renders holder, lease and listener badges on the queue board, a Claim Monitor strip, and the Card claim & history panel in the card drawer. See [bridge/README.md](bridge/README.md), [collector/README.md](collector/README.md) and [docs/data-contract.md](docs/data-contract.md).
 
 ## Privacy & security
 

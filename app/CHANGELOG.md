@@ -2,6 +2,15 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [2.6.0] - 2026-12-31 (Delta 23 — Card Claim & History)
+### Added
+- **Exclusive card claim UI:** `CardClaimBadge` on Queue Board cards shows the single holder (agent · lane), active/expired lease state, remaining lease time and listener count (`data-claim-state`, `data-claim-holder`, `data-claim-listeners`) with accessible aria-labels; a Claim Monitor strip (`data-claim-monitor`) shows active/expired claims, listeners and holders.
+- **Timestamped card history panel:** `CardClaimHistory` in `CardDetailDrawer` shows claim holder, lease remaining, heartbeat/expiry timestamps, listener list and chronological card history rows with `<time dateTime>` timestamps and localized event labels; honest empty/unclaimed states and localized Unknown for missing event timestamps.
+- **Data mapping:** snapshot types `CardClaim`, `CardClaimHolder`, `CardClaimListener`, `CardHistoryEvent`, `DeckCard.claim/history`, `AgentDeckSnapshot.cardClaims/cardHistory`; adapter maps claims/history null-safely (drops malformed entries, ignores unknown history types, clears demo claims on live snapshots); mock demo has one active claim with listener and one expired claim; 30 new HE/EN keys with exact parity.
+- **Collector 1.3.0 support:** reads `card-claims.json` and `card-history.jsonl` fixed safe artifacts and exposes per-card claim/history plus top-level `cardClaims`/`cardHistory`.
+- **Regression tests:** `tests/cardClaim.test.ts` (adapter mapping, helpers/overview/ordering, SSR board/drawer HE+EN render).
+- Version bumped to `2.6.0`.
+
 ## [2.5.0] - 2026-12-31 (Launch Demo Video)
 ### Added
 - **Sanitized 45-second vertical demo video (1080x1920, 45s, H.264/AAC)** in `demo-video/`: captured only from the fictional Demo simulation (`Simulate live (Demo)`) in English Light Liquid Glass, with a persistent `DEMO · SIMULATED DATA` badge, burned-in English captions + SRT, original royalty-free synthesized music, poster and branded end card.

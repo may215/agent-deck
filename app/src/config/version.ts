@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.5.0';
+export const APP_VERSION = '2.6.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -13,6 +13,15 @@ export interface VersionReleaseNote {
 }
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
+  {
+    version: '2.6.0',
+    stage: 7,
+    date: '2026-12-31',
+    summaryEn:
+      'Delta 23 — Exclusive Card Claim & History (`v2.6.0`): a card can be claimed by exactly one agent at a time. The bridge uses an atomic claim store with a holder (agent, lane, pid, session), lease renewal and an expiry watcher; a second claimant is denied and shown on the board as a listener. Every claim, denial, release, expiry and card lifecycle transition is appended to a timestamped card history (`card-history.jsonl`). The collector reads the fixed safe claim/history artifacts (2 MiB cap, symlink-safe, redacted, token hashes never exposed), attaches holder/listeners/history to each card, and the deck shows a Claim Monitor strip, holder/lease/listener badges on queue cards, and a full timestamped Card Claim & History panel in the card drawer (HE/EN, accessible).',
+    summaryHe:
+      'דלתא 23 — תפיסת כרטיס בלעדית והיסטוריה (`v2.6.0`): כרטיס יכול להיתפס על ידי סוכן אחד בלבד בכל רגע. הגשר משתמש במאגר תפיסות אטומי עם מחזיק (סוכן, מסלול, pid, סשן), חידוש חכירה ומאזין שפג תוקפו; סוכן שני שמנסה לתפוס נדחה ומוצג על הלוח כמאזין. כל תפיסה, דחייה, שחרור, פקיעה ומעבר מצב של הכרטיס נרשמים להיסטוריית כרטיס עם חותמות זמן (`card-history.jsonl`). האספן קורא את קבצי התפיסות וההיסטוריה הקבועים והבטוחים (תקרת 2 MiB, ללא מעקב אחר קישורים סימבוליים, מיסוך סודות והסתרת hash של אסימון), מצרף מחזיק/מאזינים/היסטוריה לכל כרטיס, והדק מציג פס מאזין תפיסות, תגי מחזיק/חכירה/מאזינים על כרטיסי התור ומגירת תפיסת כרטיס והיסטוריה מלאה עם חותמות במגירת הכרטיס (עברית/אנגלית, נגיש).',
+  },
   {
     version: '2.5.0',
     stage: 7,

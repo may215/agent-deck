@@ -727,6 +727,36 @@ export interface TranslationDict {
   costDailyAvg: string;
   anomaliesTitle: string;
   anomaliesNone: string;
+  claimTitle: string;
+  claimHolderLabel: string;
+  claimStateActive: string;
+  claimStateExpired: string;
+  claimUnclaimed: string;
+  claimLeaseRemaining: string;
+  claimExpiresAt: string;
+  claimHeartbeatAt: string;
+  claimListeners: string;
+  claimNoListeners: string;
+  claimMonitorTitle: string;
+  claimMonitorActive: string;
+  claimMonitorExpired: string;
+  claimMonitorListeners: string;
+  claimHistoryTitle: string;
+  claimHistoryEmpty: string;
+  claimEventClaimAcquired: string;
+  claimEventClaimDenied: string;
+  claimEventClaimReleased: string;
+  claimEventClaimExpired: string;
+  claimEventStarted: string;
+  claimEventDone: string;
+  claimEventFailed: string;
+  claimEventParked: string;
+  claimEventRetrying: string;
+  claimEventRequeued: string;
+  claimEventRejected: string;
+  claimEventWaiting: string;
+  claimEventStopped: string;
+  claimEventOther: string;
 }
 
 export const TRANSLATIONS: Record<Locale, TranslationDict> = {
@@ -1456,6 +1486,36 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     costDailyAvg: 'ממוצע יומי',
     anomaliesTitle: 'אנומליות שזוהו',
     anomaliesNone: 'לא זוהו חריגות עלות או צריכה',
+    claimTitle: 'תפיסת כרטיס והיסטוריה',
+    claimHolderLabel: 'מחזיק',
+    claimStateActive: 'תפיסה פעילה',
+    claimStateExpired: 'פג תוקף התפיסה',
+    claimUnclaimed: 'לא נתפס',
+    claimLeaseRemaining: 'נותר בתוקף',
+    claimExpiresAt: 'בתוקף עד',
+    claimHeartbeatAt: 'דופק אחרון',
+    claimListeners: 'מאזינים',
+    claimNoListeners: 'אין מאזינים',
+    claimMonitorTitle: 'מאזין תפיסות',
+    claimMonitorActive: 'פעילות',
+    claimMonitorExpired: 'פגות תוקף',
+    claimMonitorListeners: 'מאזינים',
+    claimHistoryTitle: 'היסטוריית כרטיס',
+    claimHistoryEmpty: 'אין היסטוריית כרטיס',
+    claimEventClaimAcquired: 'הכרטיס נתפס',
+    claimEventClaimDenied: 'תפיסה נדחתה',
+    claimEventClaimReleased: 'התפיסה שוחררה',
+    claimEventClaimExpired: 'תפיסה פגה',
+    claimEventStarted: 'התחיל',
+    claimEventDone: 'הושלם',
+    claimEventFailed: 'נכשל',
+    claimEventParked: 'חונה',
+    claimEventRetrying: 'ממתין לניסיון חוזר',
+    claimEventRequeued: 'הוחזר לתור',
+    claimEventRejected: 'נדחה',
+    claimEventWaiting: 'ממתין',
+    claimEventStopped: 'נעצר',
+    claimEventOther: 'אירוע',
   },
   en: {
     appName: 'Agent Deck for OpenCode',
@@ -2183,5 +2243,35 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     costDailyAvg: 'Daily average',
     anomaliesTitle: 'Detected Anomalies',
     anomaliesNone: 'No cost or usage anomalies detected',
+    claimTitle: 'Card claim & history',
+    claimHolderLabel: 'Holder',
+    claimStateActive: 'Active claim',
+    claimStateExpired: 'Lease expired',
+    claimUnclaimed: 'Unclaimed',
+    claimLeaseRemaining: 'Lease remaining',
+    claimExpiresAt: 'Expires at',
+    claimHeartbeatAt: 'Last heartbeat',
+    claimListeners: 'Listeners',
+    claimNoListeners: 'No listeners',
+    claimMonitorTitle: 'Claim monitor',
+    claimMonitorActive: 'active',
+    claimMonitorExpired: 'expired',
+    claimMonitorListeners: 'listeners',
+    claimHistoryTitle: 'Card history',
+    claimHistoryEmpty: 'No card history recorded',
+    claimEventClaimAcquired: 'Card claimed',
+    claimEventClaimDenied: 'Claim denied',
+    claimEventClaimReleased: 'Claim released',
+    claimEventClaimExpired: 'Claim expired',
+    claimEventStarted: 'Started',
+    claimEventDone: 'Done',
+    claimEventFailed: 'Failed',
+    claimEventParked: 'Parked',
+    claimEventRetrying: 'Retrying',
+    claimEventRequeued: 'Requeued',
+    claimEventRejected: 'Rejected',
+    claimEventWaiting: 'Waiting',
+    claimEventStopped: 'Stopped',
+    claimEventOther: 'Event',
   },
 };
