@@ -1,0 +1,5 @@
+node_modules/
+clips/take-frames/
+clips/*.mp4
+clips/frames.ffconcat
+assets/preview-*

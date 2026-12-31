@@ -1,0 +1,64 @@
+1
+00:00:00,000 --> 00:00:03,200
+Your AI agents are working.
+See exactly what they're doing.
+
+2
+00:00:03,200 --> 00:00:07,600
+Watch work flow live — from collector
+to queue to every subagent.
+
+3
+00:00:07,600 --> 00:00:10,600
+Stuck cards, mismatches and permissions
+land in one Needs-Me inbox.
+
+4
+00:00:10,600 --> 00:00:13,500
+Quota warnings show burn rate
+before you hit the limit.
+
+5
+00:00:13,500 --> 00:00:17,100
+Cards move live: waiting, running,
+parked and verified done.
+
+6
+00:00:17,100 --> 00:00:20,900
+Inspect read-only diffs, commits, CI checks
+and the PR before you trust "done".
+
+7
+00:00:20,900 --> 00:00:24,300
+Every session shows where context is going.
+
+8
+00:00:24,300 --> 00:00:26,800
+Context over 80%? Get a warning
+and a compaction forecast.
+
+9
+00:00:26,800 --> 00:00:31,000
+Replay overnight work with stored snapshots
+and side-by-side reports.
+
+10
+00:00:31,000 --> 00:00:34,150
+Jump anywhere with ⌘K — straight to
+the guarded v2 control plane.
+
+11
+00:00:34,150 --> 00:00:37,000
+Arming v2 is explicit. Every action
+needs a recorded reason.
+
+12
+00:00:37,000 --> 00:00:41,000
+Audited, reversible for 15 seconds,
+and read-only by default.
+
+13
+00:00:41,000 --> 00:00:45,000
+Open source · Read-only by default
+Demo — simulated data only.
+

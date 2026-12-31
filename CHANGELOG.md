@@ -2,6 +2,14 @@
 
 All notable changes to Agent Deck. Format: Keep a Changelog; versions: Semantic Versioning.
 
+## [2.5.0] - 2026-12-31
+### Launch demo video package (sanitized, preview before publish)
+- **45s vertical demo video (1080x1920, H.264/AAC):** generated from the built-in fictional Demo mode only (`Simulate live (Demo)`), English UI, light Liquid Glass theme, persistent `DEMO · SIMULATED DATA` badge, burned-in English captions + `demo-video/out/agent-deck-demo-45s-vertical.srt`, original royalty-free synthesized music, poster and end card.
+- **Scenes:** Overview live queue + Now Running → Agent Communication Map → Needs-Me Inbox alerts + quota burn-down → Queue Board live card movement + read-only Card Details (diff, commits, CI, PR) → Sessions tester Context Composition (>80% warning, compaction forecast) → Replay & Ops overnight snapshots → ⌘K Command Palette → guarded v2 Control Gate (arm, confirmation modal with audit reason, immutable audit + 15s undo).
+- **Pipeline (`demo-video/`):** reproducible Playwright capture (`scripts/record.mjs`), music synth (`scripts/music.mjs`), end card, header/caption overlays, ffmpeg assembly, preview poster; no external/private data used. Not published — preview for Meir approval.
+- **Preview:** `demo-video/out/agent-deck-demo-45s-vertical-1080x1920.mp4`, poster `demo-video/out/poster.png`, script `demo-video/SCRIPT.md`.
+- Version bumped to `2.5.0`.
+
 ## [2.4.0] - 2026-12-30
 ### Immediate progress events instead of sampling (heartbeat, reconnect, event log, live deck)
 - **Bridge immediate events:** `bridge/progress-events.mjs` appends an immediate event to the bounded append-only `progress-events.jsonl` in the bridge directory for `card_started` (queue or inbox), `card_done`, `card_failed` (failed/timeout/limit/rejected/triaged parked/retrying/requeued-split with classification + resolution), `card_stuck` (waiting alert crossing threshold with reason/waitedMs/blockedBy), `queue_empty` (once per transition), `stop` (global or lane, once per transition, even on an empty queue) and `disconnect` (manual shutdown with reason). Events are camelCase, redacted, never contain prompts/tokens/passwords, have monotonic `seq`, `id = evt_<seq>` and optional `dedupeKey` so the same transition is never stored twice; the log is compacted atomically to the newest `maxEvents` (default 500).

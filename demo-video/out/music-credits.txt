@@ -1,0 +1,8 @@
+Agent Deck — 45s Vertical Demo — Music Credits
+================================================
+Track: "Deck Pulse" (original score for the Agent Deck 45s demo)
+Composition & synthesis: procedural, generated from scratch by demo-video/scripts/music.mjs
+Tempo / key: 112 BPM, A minor / C major (Am7 | Fmaj7 | Cmaj7 | G6)
+Length: 45.000s (21 bars, 4/4), 48 kHz stereo
+Samples / third-party recordings: none
+License: original work released under the project's MIT license — free to use, modify and redistribute with attribution to Agent Deck.

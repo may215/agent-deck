@@ -2,6 +2,13 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [2.5.0] - 2026-12-31 (Launch Demo Video)
+### Added
+- **Sanitized 45-second vertical demo video (1080x1920, 45s, H.264/AAC)** in `demo-video/`: captured only from the fictional Demo simulation (`Simulate live (Demo)`) in English Light Liquid Glass, with a persistent `DEMO · SIMULATED DATA` badge, burned-in English captions + SRT, original royalty-free synthesized music, poster and branded end card.
+- **Storyboard covered:** Overview live `7/12` + Now Running, Agent Communication Map, Needs-Me Inbox quota/stuck/mismatch alerts, Queue Board live movement + read-only Card Details changes/commits/CI/PR, Sessions tester Context Composition >80% warning + compaction forecast, Replay & Ops overnight snapshots, `⌘K` Command Palette, guarded v2 Control Gate confirmation modal + audit reason + 15s undo.
+- **Reproducible pipeline:** `demo-video/scripts/record.mjs`, `music.mjs`, `endcard.mjs`, `overlays.mjs`, `build.sh`; preview only, not published pending Meir approval.
+- Version bumped to `2.5.0`.
+
 ## [2.4.0] - 2026-12-30 (Immediate Progress Events)
 ### Added
 - **Live deck updates over SSE** (`server.ts`, `src/App.tsx`, `src/data/liveStream.ts`): when live collector data is active (not demo/simulated) the app subscribes to `/api/stream` via `EventSource`; `snapshot` events are applied immediately through `applyCollectorSnapshot` + `reconcileSnapshotTotals` (no 5s sampling delay) and `progress` events append to the visible event log deduped by event id. The proxy forwards the query string (`since`) and `Last-Event-ID` header unchanged to the collector and proxies read-only `/api/events` with the same auth semantics; 5s polling stays only as a fallback when the stream is unavailable; stale/error handling and locale/screen persistence stay intact.

@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.4.0';
+export const APP_VERSION = '2.5.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -13,6 +13,15 @@ export interface VersionReleaseNote {
 }
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
+  {
+    version: '2.5.0',
+    stage: 7,
+    date: '2026-12-31',
+    summaryEn:
+      'Launch Demo Video (`v2.5.0`): added the sanitized 45-second vertical (1080x1920) Agent Deck demo video package under demo-video/ — English light Liquid Glass UI, persistent DEMO badge, burned-in English captions, original royalty-free synthesized music, published preview still gated on Meir approval, with a reproducible Playwright capture script, SRT captions, poster and scripts. No app behavior changed.',
+    summaryHe:
+      'וידאו דמו להשקה (`v2.5.0`): נוסף חבילת וידאו דמו אנכי (1080x1920) באורך 45 שניות תחת demo-video/ — ממשק אנגלי בהיר בסגנון Liquid Glass, תג DEMO קבוע, כתוביות אנגליות צרובות, מוזיקה מקורית חופשית synthesized, תצוגה מקדימה למאיר לפני פרסום, עם סקריפט לכידה משוחזר, כתוביות SRT, פוסטר וסקריפטים. לא שונה שום התנהגות אפליקציה.',
+  },
   {
     version: '2.4.0',
     stage: 7,

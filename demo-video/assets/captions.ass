@@ -1,0 +1,27 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.601
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Caption,Helvetica Neue,54,&H00FFFFFF,&H00FFFFFF,&H001E140B,&H001E140B,-1,0,0,0,100,100,0.2,0,3,14,0,2,70,70,132,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:03.20,Caption,,0,0,0,,{\fad(220,220)}\hYour AI agents are working.\NSee exactly what they're doing.\h
+Dialogue: 0,0:00:03.20,0:00:07.60,Caption,,0,0,0,,{\fad(220,220)}\hWatch work flow live — from collector\Nto queue to every subagent.\h
+Dialogue: 0,0:00:07.60,0:00:10.60,Caption,,0,0,0,,{\fad(220,220)}\hStuck cards, mismatches and permissions\Nland in one Needs-Me inbox.\h
+Dialogue: 0,0:00:10.60,0:00:13.50,Caption,,0,0,0,,{\fad(220,220)}\hQuota warnings show burn rate\Nbefore you hit the limit.\h
+Dialogue: 0,0:00:13.50,0:00:17.10,Caption,,0,0,0,,{\fad(220,220)}\hCards move live: waiting, running,\Nparked and verified done.\h
+Dialogue: 0,0:00:17.10,0:00:20.90,Caption,,0,0,0,,{\fad(220,220)}\hInspect read-only diffs, commits, CI checks\Nand the PR before you trust "done".\h
+Dialogue: 0,0:00:20.90,0:00:24.30,Caption,,0,0,0,,{\fad(220,220)}\hEvery session shows where\Ncontext is going.\h
+Dialogue: 0,0:00:24.30,0:00:26.80,Caption,,0,0,0,,{\fad(220,220)}\hContext over 80%? Get a warning\Nand a compaction forecast.\h
+Dialogue: 0,0:00:26.80,0:00:31.00,Caption,,0,0,0,,{\fad(220,220)}\hReplay overnight work with stored snapshots\Nand side-by-side reports.\h
+Dialogue: 0,0:00:31.00,0:00:34.15,Caption,,0,0,0,,{\fad(220,220)}\hJump anywhere with ⌘K — straight to\Nthe guarded v2 control plane.\h
+Dialogue: 0,0:00:34.15,0:00:37.00,Caption,,0,0,0,,{\fad(220,220)}\hArming v2 is explicit. Every action\Nneeds a recorded reason.\h
+Dialogue: 0,0:00:37.00,0:00:41.00,Caption,,0,0,0,,{\fad(220,220)}\hAudited, reversible for 15 seconds,\Nand read-only by default.\h
+Dialogue: 0,0:00:41.00,0:00:45.00,Caption,,0,0,0,,{\fad(220,220)}\hOpen source · Read-only by default\NDemo — simulated data only.\h

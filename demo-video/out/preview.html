@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agent Deck — 45s Vertical Demo (Preview — not published)</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; font-family: "Avenir Next", "Helvetica Neue", system-ui, sans-serif; color: #0f172a;
+    background: radial-gradient(900px 600px at 10% 0%, #c7d2fe88, transparent 60%), radial-gradient(900px 700px at 95% 20%, #a5f3fc88, transparent 55%), radial-gradient(800px 700px at 20% 100%, #fbcfe888, transparent 55%), linear-gradient(155deg, #f8f6ff, #eef2ff 45%, #e9f9ff 80%, #fdf1ff); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 36px 24px 64px; display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 44px; align-items: start; }
+  @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } .phone { margin: 0 auto; } }
+  .phone { width: 100%; max-width: 420px; border-radius: 42px; padding: 12px; background: rgba(255,255,255,.55); border: 1.5px solid rgba(255,255,255,.95); box-shadow: 0 34px 90px rgba(79,70,229,.26), inset 0 1px 0 #fff; backdrop-filter: blur(24px); }
+  video { display: block; width: 100%; aspect-ratio: 9 / 16; border-radius: 32px; background: #0f172a; }
+  .pill { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: rgba(255,251,235,.9); border: 1.5px solid rgba(245,158,11,.55); color: #78350f; font-weight: 700; letter-spacing: 1.2px; font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.18); }
+  h1 { font-size: clamp(34px, 5vw, 54px); letter-spacing: -1.5px; margin: 20px 0 10px; line-height: 1.05; }
+  .lead { font-size: 19px; line-height: 1.5; color: #334155; margin: 0 0 26px; max-width: 560px; }
+  .card { background: rgba(255,255,255,.68); border: 1.5px solid rgba(255,255,255,.95); border-radius: 26px; padding: 22px 24px; box-shadow: 0 22px 60px rgba(79,70,229,.14), inset 0 1px 0 #fff; backdrop-filter: blur(22px); margin-bottom: 16px; }
+  .card h2 { font-size: 13px; letter-spacing: 1.4px; text-transform: uppercase; color: #4f46e5; margin: 0 0 10px; }
+  .card p { margin: 0; font-size: 16px; line-height: 1.55; color: #334155; }
+  .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; font-size: 15px; }
+  .facts b { color: #1e1b4b; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 12px 18px; border-radius: 14px; background: #4f46e5; color: #fff; text-decoration: none; font-weight: 700; font-size: 15px; box-shadow: 0 10px 24px rgba(79,70,229,.3); }
+  .btn.ghost { background: rgba(255,255,255,.75); color: #312e81; border: 1.5px solid rgba(99,102,241,.3); box-shadow: none; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: rgba(99,102,241,.1); padding: 2px 6px; border-radius: 6px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="phone">
+      <video controls playsinline preload="metadata" poster="poster.jpg" src="agent-deck-demo-45s-vertical-1080x1920.mp4"></video>
+    </div>
+    <main>
+      <span class="pill"><span class="dot"></span>PREVIEW ONLY · NOT PUBLISHED</span>
+      <h1>Agent Deck<br/>45s vertical demo</h1>
+      <p class="lead">Light Liquid Glass, English UI, clearly marked <b>DEMO · SIMULATED DATA</b>, burned-in English subtitles and original free music. Captured only from the built-in fictional Demo mode.</p>
+      <div class="card">
+        <h2>Before publish — needs Meir’s approval</h2>
+        <p>This is a local draft. Nothing was uploaded or posted. Review the timing, wording, music level and captions; say “publish” (or send edits) and only then touch any social surface.</p>
+      </div>
+      <div class="card">
+        <h2>Specs</h2>
+        <div class="facts">
+          <div><b>Duration:</b> 45.000s</div><div><b>Frame:</b> 1080×1920 (9:16)</div>
+          <div><b>Video:</b> H.264, 30fps</div><div><b>Audio:</b> AAC, 48kHz stereo</div>
+          <div><b>Captions:</b> EN, burned-in + SRT</div><div><b>Music:</b> original, royalty-free</div>
+          <div><b>Data:</b> fictional demo only</div><div><b>Size:</b> ≈17 MB</div>
+        </div>
+        <div class="row">
+          <a class="btn" href="agent-deck-demo-45s-vertical-1080x1920.mp4" download>Download MP4</a>
+          <a class="btn ghost" href="agent-deck-demo-45s-vertical.srt" download>Captions SRT</a>
+          <a class="btn ghost" href="poster.jpg" target="_blank" rel="noopener">Poster</a>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Scenes</h2>
+        <p>0–7.6s Overview + Agent Communication Map · 7.6–13.5s Needs-Me Inbox + quota burn-down · 13.5–20.9s Queue Board + read-only Card Details (diff, commits, CI, PR) · 20.9–26.8s Sessions tester Context Composition (&gt;80% warning, compaction forecast) · 26.8–31.0s Replay &amp; Ops overnight snapshots · 31.0–41.0s ⌘K → Control &amp; MCP v2 (arm + audit reason + confirm + 15s undo) · 41–45s end card.</p>
+        <p style="margin-top:10px">Script: <code>../SCRIPT.md</code> · Pipeline: <code>../scripts/</code></p>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

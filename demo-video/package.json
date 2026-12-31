@@ -1,0 +1,18 @@
+{
+  "name": "agent-deck-demo-video",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Reproducible 45s vertical Agent Deck demo video pipeline (demo data only)",
+  "scripts": {
+    "capture": "node scripts/record.mjs",
+    "assets": "node scripts/assets.mjs",
+    "music": "node scripts/music.mjs",
+    "captions": "node scripts/captions.mjs",
+    "build": "node scripts/build.mjs",
+    "all": "node scripts/assets.mjs && node scripts/music.mjs && node scripts/captions.mjs && node scripts/record.mjs && node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}
