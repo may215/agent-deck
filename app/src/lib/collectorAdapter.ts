@@ -118,7 +118,7 @@ function mapFailureEvidence(value: unknown): FailureTriageEvidence | null {
         .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
         .slice(0, 5)
     : [];
-  return {
+  const evidence: FailureTriageEvidence = {
     classification: normalizeFailureClassification(raw.classification),
     attempts: triageIntOrNull(raw.attempts),
     maxAttempts: triageIntOrNull(raw.maxAttempts),
@@ -129,6 +129,43 @@ function mapFailureEvidence(value: unknown): FailureTriageEvidence | null {
     auditRef: stringOrNull(raw.auditRef),
     nextAttemptAt: stringOrNull(raw.nextAttemptAt),
   };
+  const timeoutReason = stringOrNull(raw.timeoutReason ?? raw.timeout_reason);
+  if (timeoutReason) evidence.timeoutReason = timeoutReason;
+  const elapsedMs = triageIntOrNull(raw.elapsedMs ?? raw.elapsed_ms, 0);
+  if (elapsedMs !== null) evidence.elapsedMs = elapsedMs;
+  const limitMs = triageIntOrNull(raw.limitMs ?? raw.limit_ms, 0);
+  if (limitMs !== null) evidence.limitMs = limitMs;
+  const startedAt = stringOrNull(raw.startedAt ?? raw.started_at);
+  if (startedAt) evidence.startedAt = startedAt;
+  const endedAt = stringOrNull(raw.endedAt ?? raw.ended_at);
+  if (endedAt) evidence.endedAt = endedAt;
+  const lastProgressAt = stringOrNull(raw.lastProgressAt ?? raw.last_progress_at);
+  if (lastProgressAt) evidence.lastProgressAt = lastProgressAt;
+  const lastProgressKind = stringOrNull(raw.lastProgressKind ?? raw.last_progress_kind);
+  if (lastProgressKind) evidence.lastProgressKind = lastProgressKind;
+  const changedSincePrevious = stringOrNull(raw.changedSincePrevious ?? raw.changed_since_previous);
+  if (changedSincePrevious) evidence.changedSincePrevious = changedSincePrevious;
+  const prevRaw = raw.previousAttempt ?? raw.previous_attempt;
+  if (prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw)) {
+    const prev = prevRaw as Record<string, unknown>;
+    const mappedPrev: NonNullable<FailureTriageEvidence['previousAttempt']> = {};
+    const pAttempt = triageIntOrNull(prev.attempt);
+    if (pAttempt !== null) mappedPrev.attempt = pAttempt;
+    const pElapsed = triageIntOrNull(prev.elapsedMs ?? prev.elapsed_ms, 0);
+    if (pElapsed !== null) mappedPrev.elapsedMs = pElapsed;
+    const pLimit = triageIntOrNull(prev.limitMs ?? prev.limit_ms, 0);
+    if (pLimit !== null) mappedPrev.limitMs = pLimit;
+    const pReason = stringOrNull(prev.reason);
+    if (pReason) mappedPrev.reason = pReason;
+    const pStarted = stringOrNull(prev.startedAt ?? prev.started_at);
+    if (pStarted) mappedPrev.startedAt = pStarted;
+    const pEnded = stringOrNull(prev.endedAt ?? prev.ended_at);
+    if (pEnded) mappedPrev.endedAt = pEnded;
+    const pKind = stringOrNull(prev.lastProgressKind ?? prev.last_progress_kind);
+    if (pKind) mappedPrev.lastProgressKind = pKind;
+    if (Object.keys(mappedPrev).length > 0) evidence.previousAttempt = mappedPrev;
+  }
+  return evidence;
 }
 
 function mapFailureAuditEvents(value: unknown): FailureAuditSummary | null {
@@ -381,7 +418,41 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
     modelSwitches: mapModelSwitches(raw.modelSwitches),
     claim: mapCardClaim(raw.claim),
     history: mapCardHistory(raw.history),
+    ...mapCardRuntime(raw),
   };
+}
+
+function mapCardRuntime(raw: Record<string, unknown>): Partial<DeckCard> {
+  const out: Partial<DeckCard> = {};
+  const heartbeatAt = stringOrNull(raw.heartbeatAt);
+  if (heartbeatAt) out.heartbeatAt = heartbeatAt;
+  const lastProgressAt = stringOrNull(raw.lastProgressAt);
+  if (lastProgressAt) out.lastProgressAt = lastProgressAt;
+  const lastProgressKind = stringOrNull(raw.lastProgressKind);
+  if (lastProgressKind) out.lastProgressKind = lastProgressKind;
+  const attempt = triageIntOrNull(raw.attempt);
+  if (attempt !== null) out.attempt = attempt;
+  const maxAttempts = triageIntOrNull(raw.maxAttempts);
+  if (maxAttempts !== null) out.maxAttempts = maxAttempts;
+  const retryNotBefore = stringOrNull(raw.retryNotBefore);
+  if (retryNotBefore) out.retryNotBefore = retryNotBefore;
+  const timeoutReason = stringOrNull(raw.timeoutReason);
+  if (timeoutReason) out.timeoutReason = timeoutReason;
+  const timeoutElapsedMs = triageIntOrNull(raw.timeoutElapsedMs, 0);
+  if (timeoutElapsedMs !== null) out.timeoutElapsedMs = timeoutElapsedMs;
+  const timeoutLimitMs = triageIntOrNull(raw.timeoutLimitMs, 0);
+  if (timeoutLimitMs !== null) out.timeoutLimitMs = timeoutLimitMs;
+  const waitingElapsedMinutes = typeof raw.waitingElapsedMinutes === 'number' && Number.isFinite(raw.waitingElapsedMinutes)
+    ? raw.waitingElapsedMinutes
+    : null;
+  if (waitingElapsedMinutes !== null) out.waitingElapsedMinutes = waitingElapsedMinutes;
+  const needsMeReason = stringOrNull(raw.needsMeReason);
+  if (needsMeReason) out.needsMeReason = needsMeReason;
+  const needsMeClassification = normalizeFailureClassification(raw.needsMeClassification);
+  if (needsMeClassification) out.needsMeClassification = needsMeClassification;
+  const changedSincePrevious = stringOrNull(raw.changedSincePrevious);
+  if (changedSincePrevious) out.changedSincePrevious = changedSincePrevious;
+  return out;
 }
 
 function mapAlert(raw: Record<string, unknown>): DeckAlert {

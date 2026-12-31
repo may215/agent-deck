@@ -52,6 +52,18 @@ import {
   normalizeProgressEventsConfig,
   startProgressHeartbeat,
 } from './progress-events.mjs';
+import {
+  DEFAULT_TIMEOUT_WATCHDOG_CONFIG,
+  attemptSnapshot,
+  buildProgressSignature,
+  cardTimeoutMinutes,
+  describeAttemptChange,
+  detectProgress,
+  evaluateTimeout,
+  normalizeTimeoutWatchdogConfig,
+  sanitizeAttemptSnapshot,
+  workspaceFingerprint,
+} from './card-timeout.mjs';
 
 export const MAX_SESSION_CONTEXT_TOKENS = 100000;
 export const DEFAULT_CARD_TOKEN_BUDGET = 250000;
@@ -90,6 +102,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   failureTriage: DEFAULT_FAILURE_TRIAGE_CONFIG,
   progressEvents: DEFAULT_PROGRESS_EVENTS_CONFIG,
   cardClaims: DEFAULT_CARD_CLAIMS_CONFIG,
+  timeoutWatchdog: DEFAULT_TIMEOUT_WATCHDOG_CONFIG,
 });
 
 export const LANES = Object.freeze({
@@ -499,9 +512,9 @@ export function loadConfig(env = process.env, argv = process.argv) {
     sessionContextCeiling,
     defaultCardTokenBudget,
     maxCardPromptChars: positiveNumber(pick('AGENT_DECK_BRIDGE_MAX_CARD_PROMPT_CHARS', raw.maxCardPromptChars, DEFAULT_CONFIG.maxCardPromptChars), DEFAULT_CONFIG.maxCardPromptChars, { min: 100 }),
-    defaultTimeoutMinutes: positiveNumber(raw.defaultTimeoutMinutes, DEFAULT_CONFIG.defaultTimeoutMinutes, { min: 1, max: 120 }),
-    minTimeoutMinutes: positiveNumber(raw.minTimeoutMinutes, DEFAULT_CONFIG.minTimeoutMinutes, { min: 1, max: 120 }),
-    maxTimeoutMinutes: positiveNumber(raw.maxTimeoutMinutes, DEFAULT_CONFIG.maxTimeoutMinutes, { min: 1, max: 120 }),
+    defaultTimeoutMinutes: positiveNumber(raw.defaultTimeoutMinutes, DEFAULT_CONFIG.defaultTimeoutMinutes, { min: 0.001, max: 120 }),
+    minTimeoutMinutes: positiveNumber(raw.minTimeoutMinutes, DEFAULT_CONFIG.minTimeoutMinutes, { min: 0.001, max: 120 }),
+    maxTimeoutMinutes: positiveNumber(raw.maxTimeoutMinutes, DEFAULT_CONFIG.maxTimeoutMinutes, { min: 0.001, max: 120 }),
     waitingAlertMs: positiveNumber(
       pick('AGENT_DECK_BRIDGE_WAITING_ALERT_MS', raw.waitingAlertMs, DEFAULT_CONFIG.waitingAlertMs),
       DEFAULT_CONFIG.waitingAlertMs,
@@ -513,6 +526,7 @@ export function loadConfig(env = process.env, argv = process.argv) {
     failureTriage: normalizeFailureTriageConfig(raw.failureTriage, env),
     progressEvents: normalizeProgressEventsConfig(raw.progressEvents, env),
     cardClaims: normalizeCardClaimsConfig(raw.cardClaims, env),
+    timeoutWatchdog: normalizeTimeoutWatchdogConfig(raw.timeoutWatchdog, env),
   };
 }
 
@@ -1096,12 +1110,20 @@ function rejectedOutcomeEvent(lane, out) {
 }
 
 // --- Card execution -------------------------------------------------------
-async function runCard(card, lane, claimRes = null) {
+async function runCard(card, lane, claimRes = null, state = null) {
   const c = cfg();
-  const timeoutMs = Math.min(
-    Math.max(Number(card.timeout_minutes ?? c.defaultTimeoutMinutes), c.minTimeoutMinutes),
-    c.maxTimeoutMinutes
-  ) * 60 * 1000;
+  const timeoutMinutes = cardTimeoutMinutes(card, c);
+  const timeoutMs = timeoutMinutes * 60 * 1000;
+  const watchdog = normalizeTimeoutWatchdogConfig(c.timeoutWatchdog, {});
+  const stallMs = watchdog.enabled ? watchdog.stallTimeoutMs : 0;
+  const triageCfg = normalizeFailureTriageConfig(c.failureTriage, {});
+  const maxAttempts = triageCfg.maxAttempts;
+  const retryEntry = state && state.retries && Object.prototype.hasOwnProperty.call(state.retries, card.id)
+    ? state.retries[card.id]
+    : null;
+  const attemptRaw = retryEntry ? Number(retryEntry.attempt) : 1;
+  const attempt = Number.isFinite(attemptRaw) && attemptRaw >= 1 ? Math.floor(attemptRaw) : 1;
+  const previousAttempt = retryEntry ? sanitizeAttemptSnapshot(retryEntry.previous_attempt) : null;
   const requestedBudget = card.token_budget === undefined || card.token_budget === null
     ? c.defaultCardTokenBudget
     : Number(card.token_budget);
@@ -1117,6 +1139,11 @@ async function runCard(card, lane, claimRes = null) {
     state: 'creating-session',
     token_budget: effectiveBudget,
     session_context_ceiling: c.sessionContextCeiling,
+    timeout_minutes: timeoutMinutes,
+    timeout_ms: timeoutMs,
+    stall_timeout_ms: stallMs || null,
+    attempt,
+    max_attempts: maxAttempts,
     updated_at: now(),
   };
   writeLaneOutbox(lane, out);
@@ -1135,21 +1162,86 @@ async function runCard(card, lane, claimRes = null) {
   writeLaneOutbox(lane, out);
 
   await api('POST', `/api/session/${sessionId}/prompt`, { text: card.prompt });
+  const start = Date.now();
+  const startedIso = new Date(start).toISOString();
   out.state = 'running';
-  out.started_at = now();
-  out.updated_at = now();
+  out.started_at = startedIso;
+  out.heartbeat_at = startedIso;
+  out.last_progress_at = startedIso;
+  out.last_progress_kind = 'start';
+  out.elapsed_ms = 0;
+  out.progress_events = 0;
+  out.updated_at = startedIso;
   writeLaneOutbox(lane, out);
   log(lane.name, `card ${card.id} running`);
 
-  const start = Date.now();
   let idleChecks = 0;
   let usage = { cumulativeInput: 0, contextTokens: null };
-  while (Date.now() - start < timeoutMs) {
+  let lastProgressAt = start;
+  let lastProgressKind = 'start';
+  let signature = null;
+  let progressEvents = 0;
+
+  const stopTimedOutSession = async (verdict) => {
+    let interrupted = false;
+    try {
+      await api('POST', `/api/session/${sessionId}/interrupt`, {});
+      interrupted = true;
+    } catch (err) {
+      out.interrupt_error = short(err, c.filters.maxErrorChars);
+    }
+    const nowMs = Date.now();
+    const currentAttempt = attemptSnapshot({
+      attempt,
+      started_at: startedIso,
+      ended_at: new Date(nowMs).toISOString(),
+      elapsed_ms: verdict.elapsedMs,
+      limit_ms: verdict.limitMs,
+      total_limit_ms: timeoutMs,
+      stall_timeout_ms: stallMs || null,
+      reason: verdict.reason,
+      last_progress_at: out.last_progress_at,
+      last_progress_kind: out.last_progress_kind,
+      state: 'timeout',
+      error: `timeout:${verdict.reason}`,
+    });
+    const since = describeAttemptChange(previousAttempt, currentAttempt);
+    out.state = 'timeout';
+    out.timeout_reason = verdict.reason;
+    out.error = `timeout:${verdict.reason}`;
+    out.interrupted = interrupted;
+    out.elapsed_ms = verdict.elapsedMs;
+    out.limit_ms = verdict.limitMs;
+    out.updated_at = new Date(nowMs).toISOString();
+    out.timeout = {
+      ...currentAttempt,
+      timeout_minutes: timeoutMinutes,
+      since_progress_ms: verdict.sinceProgressMs,
+      previous_attempt: previousAttempt,
+      since_previous: since,
+    };
+    log(lane.name, `card ${card.id} timeout (${verdict.reason}) elapsed=${verdict.elapsedMs}ms limit=${verdict.limitMs}ms attempt=${attempt}/${maxAttempts}`);
+  };
+
+  while (true) {
+    const pre = evaluateTimeout({
+      now: Date.now(),
+      startedAtMs: start,
+      lastProgressAtMs: lastProgressAt,
+      lastProgressKind,
+      timeoutMs,
+      stallTimeoutMs: stallMs,
+    });
+    if (pre.timedOut) {
+      await stopTimedOutSession(pre);
+      break;
+    }
     await sleep(c.cardPollMs);
     let active = {};
     let info = null;
     try { active = (await api('GET', '/api/session/active'))?.data ?? {}; } catch {}
     try { info = (await api('GET', `/api/session/${sessionId}`))?.data ?? null; } catch {}
+    const nowMs = Date.now();
     const isActive = Object.prototype.hasOwnProperty.call(active, sessionId);
     if (claimRes?.ok && claimRes.token) {
       const renewed = renewCardClaim(c.dir, { cardId: card.id, token: claimRes.token, now: Date.now(), config: c.cardClaims });
@@ -1160,12 +1252,33 @@ async function runCard(card, lane, claimRes = null) {
         break;
       }
     }
-    out.updated_at = now();
+    out.updated_at = new Date(nowMs).toISOString();
+    out.heartbeat_at = out.updated_at;
+    out.elapsed_ms = Math.max(0, nowMs - start);
     out.outcome = info?.outcome ?? null;
     out.tokens = filterTokens(info?.tokens);
     usage = readTokenUsage(info);
     out.context_tokens = usage.contextTokens;
+
+    // Heartbeat progress detection: tokens/context, session event or file.
+    const fileFp = watchdog.enabled ? workspaceFingerprint(card.directory) : null;
+    const nextSig = buildProgressSignature({ info, usage, fileFingerprint: fileFp });
+    if (!signature) {
+      signature = nextSig;
+    } else {
+      const prog = detectProgress(signature, nextSig);
+      if (prog.changed) {
+        lastProgressAt = nowMs;
+        lastProgressKind = prog.kind;
+        signature = nextSig;
+        progressEvents += 1;
+        out.progress_events = progressEvents;
+      }
+    }
+    out.last_progress_at = new Date(lastProgressAt).toISOString();
+    out.last_progress_kind = lastProgressKind;
     writeLaneOutbox(lane, out);
+
     if (isActive && isStopped(lane)) {
       try { await api('POST', `/api/session/${sessionId}/interrupt`, {}); } catch {}
       out.state = 'stopped';
@@ -1185,6 +1298,20 @@ async function runCard(card, lane, claimRes = null) {
       out.limit_value = limit.limit;
       break;
     }
+    // Explicit timeout: total time budget (even while heartbeating) or no
+    // progress past the stall limit. Never a silent hang.
+    const verdict = evaluateTimeout({
+      now: Date.now(),
+      startedAtMs: start,
+      lastProgressAtMs: lastProgressAt,
+      lastProgressKind,
+      timeoutMs,
+      stallTimeoutMs: stallMs,
+    });
+    if (verdict.timedOut) {
+      await stopTimedOutSession(verdict);
+      break;
+    }
     if (!isActive && Date.now() - start > c.idleGraceMs) {
       idleChecks += 1;
       if (idleChecks >= 2) break;
@@ -1192,7 +1319,7 @@ async function runCard(card, lane, claimRes = null) {
   }
   let messages = null;
   try { messages = await api('GET', `/api/session/${sessionId}/message?limit=10&order=desc`); } catch {}
-  if (out.state === 'running') out.state = Date.now() - start >= timeoutMs ? 'timeout' : 'done';
+  if (out.state === 'running') out.state = 'done';
   out.finished_at = now();
   out.updated_at = now();
   out.last_texts = extractTexts(messages, c.filters);
@@ -1337,7 +1464,7 @@ async function runOne(card, lane, state, scope = 'queue', claimRes = null) {
   recordCardEvent(lane, card, 'started', { detail: scope });
   let out;
   try {
-    out = await runCard(card, lane, claimRes);
+    out = await runCard(card, lane, claimRes, state);
   } catch (err) {
     out = {
       id: card.id,
@@ -1658,6 +1785,7 @@ export function startBridge(config = loadConfig()) {
     failureTriage: normalizeFailureTriageConfig(config?.failureTriage, {}),
     progressEvents: normalizeProgressEventsConfig(config?.progressEvents, {}),
     cardClaims: normalizeCardClaimsConfig(config?.cardClaims, {}),
+    timeoutWatchdog: normalizeTimeoutWatchdogConfig(config?.timeoutWatchdog, {}),
   };
   ACTIVE = normalized;
   AUTH = null;

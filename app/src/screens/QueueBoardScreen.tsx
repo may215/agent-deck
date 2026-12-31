@@ -52,6 +52,7 @@ import {
 } from '../components/GlassPrimitives.tsx';
 import {ModelTag} from '../components/ModelTag.tsx';
 import {CardClaimBadge} from '../components/CardClaim.tsx';
+import {CardRuntimeMeta, getTimeoutReasonKey} from '../components/CardRuntime.tsx';
 import {deriveClaimOverview} from '../lib/cardClaims.ts';
 
 interface QueueBoardScreenProps {
@@ -146,6 +147,11 @@ export function FailureTriageBadge({failure, t}: FailureTriageBadgeProps) {
     );
     if (evidenceText) {
       detailParts.push(`${t.failureTriageEvidence}: ${evidenceText}`);
+    }
+    if (failure.evidence?.timeoutReason) {
+      detailParts.push(
+        `${t.runtimeTimeoutReason}: ${t[getTimeoutReasonKey(failure.evidence.timeoutReason)]}`
+      );
     }
   }
   const detail = detailParts.join(' · ');
@@ -364,6 +370,8 @@ function QueueCardButton({
           </span>
         </p>
       )}
+
+      <CardRuntimeMeta card={card} failure={failure} t={t} locale={locale} />
 
       {/* Last activity footer */}
       <div className="pt-2 border-t border-[var(--surface-divider)] flex items-center justify-between gap-2 text-xs leading-4 text-slate-600 dark:text-slate-300">

@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.6.0';
+export const APP_VERSION = '2.7.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -13,6 +13,15 @@ export interface VersionReleaseNote {
 }
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
+  {
+    version: '2.7.0',
+    stage: 7,
+    date: '2026-12-31',
+    summaryEn:
+      'Card Timeout Watchdog (`v2.7.0`): the bridge enforces a per-card time budget (`timeout_minutes`) and a heartbeat with start time, last update and last progress (tokens, session event or file). No progress past the stall limit, or total budget exceeded even while heartbeating, is an explicit timeout failure: the session is safely interrupted, the card is returned to the queue with attempt+1, elapsed/limit/reason and what changed since the previous attempt, and after max attempts it is parked in needs-me with evidence. Lane/directory/claim locks are released so the queue continues to the next card. The collector attaches elapsed/limit/heartbeat/attempt/timeout metadata and the deck shows it per card (HE/EN).',
+    summaryHe:
+      'שומר זמן timeout לכרטיסים (`v2.7.0`): הגשר אוכף תקציב זמן לכל כרטיס (`timeout_minutes`) ודופק heartbeat הכולל זמן התחלה, עדכון אחרון והתקדמות אחרונה (טוקנים, אירוע סשן או קובץ). אין התקדמות מעבר לגבול התקיעה, או חריגת תקציב זמן כולל אפילו עם דופק, הם כשל timeout מפורש: הסשן נעצר בבטחה, הכרטיס חוזר לתור עם מספר ניסיון+1, זמן שעבר/גבול/סיבה ומה השתנה מאז הניסיון הקודם, ואחרי מקסימום ניסיונות הוא עובר ל"צריך אותי" עם ראיות. תפיסות המסלול/תיקייה/כרטיס משוחררות כדי שהתור ימשיך לכרטיס הבא. האספן מצרף זמן שעבר/גבול/דופק/ניסיון/סיבת timeout והדק מציג אותם לכל כרטיס (עברית/אנגלית).',
+  },
   {
     version: '2.6.0',
     stage: 7,

@@ -15,7 +15,7 @@ import {
 export { redact, normalizeRemoteHosts };
 
 export const CONTRACT_VERSION = '1.0.0';
-export const COLLECTOR_VERSION = '1.3.0';
+export const COLLECTOR_VERSION = '1.4.0';
 
 // Bridge progress artifacts read by the collector (fixed safe basenames in
 // queueDir/bridge dir). Same shape/limits as bridge/progress-events.mjs.
@@ -387,7 +387,65 @@ function normalizeTriageEvidence(raw) {
       ? shortTriageText(String(raw.audit_ref), 200)
       : (raw.auditRef != null ? shortTriageText(String(raw.auditRef), 200) : null),
     nextAttemptAt: isoOrNull(raw.next_attempt_at ?? raw.nextAttemptAt),
+    ...extractTimeoutEvidence(raw),
   };
+}
+
+// Additive timeout evidence fields (only present when the bridge actually
+// reported a timeout; legacy entries keep their exact field set).
+function extractTimeoutEvidence(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  const timeoutReason = raw.timeoutReason ?? raw.timeout_reason;
+  if (typeof timeoutReason === 'string' && timeoutReason.trim()) {
+    out.timeoutReason = shortTriageText(timeoutReason, 40);
+  }
+  const elapsed = triageInt(raw.elapsedMs ?? raw.elapsed_ms, { min: 0, max: 7 * 24 * 60 * 60 * 1000 });
+  if (elapsed !== null) out.elapsedMs = elapsed;
+  const limit = triageInt(raw.limitMs ?? raw.limit_ms, { min: 0, max: 7 * 24 * 60 * 60 * 1000 });
+  if (limit !== null) out.limitMs = limit;
+  const startedAt = isoOrNull(raw.startedAt ?? raw.started_at);
+  if (startedAt) out.startedAt = startedAt;
+  const endedAt = isoOrNull(raw.endedAt ?? raw.ended_at);
+  if (endedAt) out.endedAt = endedAt;
+  const lastProgressAt = isoOrNull(raw.lastProgressAt ?? raw.last_progress_at);
+  if (lastProgressAt) out.lastProgressAt = lastProgressAt;
+  const lastProgressKind = raw.lastProgressKind ?? raw.last_progress_kind;
+  if (typeof lastProgressKind === 'string' && lastProgressKind.trim()) {
+    out.lastProgressKind = shortTriageText(lastProgressKind, 40);
+  }
+  const changed = raw.changedSincePrevious ?? raw.changed_since_previous;
+  if (typeof changed === 'string' && changed.trim()) {
+    out.changedSincePrevious = shortTriageText(changed, 300);
+  }
+  const prevRaw = raw.previousAttempt ?? raw.previous_attempt;
+  const prev = isPlainObject(prevRaw) ? prevRaw : null;
+  if (prev) {
+    out.previousAttempt = {};
+    const pAttempt = triageInt(prev.attempt, { min: 1, max: 100 });
+    if (pAttempt !== null) out.previousAttempt.attempt = pAttempt;
+    const pElapsed = triageInt(prev.elapsedMs ?? prev.elapsed_ms, { min: 0, max: 7 * 24 * 60 * 60 * 1000 });
+    if (pElapsed !== null) out.previousAttempt.elapsedMs = pElapsed;
+    const pLimit = triageInt(prev.limitMs ?? prev.limit_ms, { min: 0, max: 7 * 24 * 60 * 60 * 1000 });
+    if (pLimit !== null) out.previousAttempt.limitMs = pLimit;
+    if (typeof prev.reason === 'string' && prev.reason.trim()) {
+      out.previousAttempt.reason = shortTriageText(prev.reason, 40);
+    }
+    const pStarted = prev.startedAt ?? prev.started_at;
+    if (typeof pStarted === 'string' && isoOrNull(pStarted)) {
+      out.previousAttempt.startedAt = isoOrNull(pStarted);
+    }
+    const pEnded = prev.endedAt ?? prev.ended_at;
+    if (typeof pEnded === 'string' && isoOrNull(pEnded)) {
+      out.previousAttempt.endedAt = isoOrNull(pEnded);
+    }
+    const pKind = prev.lastProgressKind ?? prev.last_progress_kind;
+    if (typeof pKind === 'string' && pKind.trim()) {
+      out.previousAttempt.lastProgressKind = shortTriageText(pKind, 40);
+    }
+    if (Object.keys(out.previousAttempt).length === 0) delete out.previousAttempt;
+  }
+  return out;
 }
 
 // Extracts the additive `triage` block (and/or `triage_state`) from a report
@@ -853,6 +911,7 @@ function buildShortEvidence(tri) {
     reason: tri.reason ? shortTriageText(tri.reason, 200) : null,
     auditRef: tri.auditRef ? shortTriageText(tri.auditRef, 200) : (ev.auditRef ?? null),
     nextAttemptAt: tri.nextAttemptAt ?? null,
+    ...extractTimeoutEvidence(ev),
   };
 }
 
@@ -1399,7 +1458,118 @@ async function readLaneQueue(queueDir, lane) {
   return { queueId, cards };
 }
 
-async function readLane(queueDir, lane, laneNames, claimArtifacts = null, historyArtifacts = null) {
+// Attaches heartbeat/timeout/attempt metadata from the lane state retries map
+// and the current outbox to each card. Additive and null-safe: absent data
+// leaves the legacy card shape per field (no fabricated values).
+export function applyNeedsMeToCards(cards, needsMeMap) {
+  if (!(needsMeMap instanceof Map) || needsMeMap.size === 0) return cards;
+  return (Array.isArray(cards) ? cards : []).map((card) => {
+    if (!isPlainObject(card)) return card;
+    const item = needsMeMap.get(String(card.id ?? ''));
+    if (!item) return card;
+    const next = { ...card };
+    if (item.reason) next.needsMeReason = shortTriageText(item.reason, 200);
+    if (item.classification) next.needsMeClassification = item.classification;
+    if (item.evidence?.timeoutReason) next.timeoutReason = item.evidence.timeoutReason;
+    if (item.evidence?.elapsedMs !== undefined && item.evidence?.elapsedMs !== null) {
+      next.timeoutElapsedMs = item.evidence.elapsedMs;
+    }
+    if (item.evidence?.limitMs !== undefined && item.evidence?.limitMs !== null) {
+      next.timeoutLimitMs = item.evidence.limitMs;
+    }
+    if (next.attempt === null || next.attempt === undefined) {
+      const attempt = triageInt(item.attempt ?? item.evidence?.attempts, { min: 1, max: 100 });
+      if (attempt !== null) next.attempt = attempt;
+    }
+    if (next.maxAttempts === null || next.maxAttempts === undefined) {
+      const maxAttempts = triageInt(item.maxAttempts ?? item.evidence?.maxAttempts, { min: 1, max: 10 });
+      if (maxAttempts !== null) next.maxAttempts = maxAttempts;
+    }
+    return next;
+  });
+}
+
+export function applyCardRuntimeMeta(cards, { currentOutbox = null, state = null, now = new Date() } = {}) {
+  const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+  const effectiveNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const retries = isPlainObject(state?.retries) ? state.retries : {};
+  const currentId = isPlainObject(currentOutbox)
+    ? String(currentOutbox.id ?? currentOutbox.card_id ?? '')
+    : '';
+  const live = isPlainObject(currentOutbox) && currentOutbox.state === 'running' ? currentOutbox : null;
+  return (Array.isArray(cards) ? cards : []).map((card) => {
+    if (!isPlainObject(card)) return card;
+    const id = String(card.id ?? '');
+    const retry = isPlainObject(retries[id]) ? retries[id] : null;
+    const next = { ...card };
+    if (live && currentId && currentId === id) {
+      const startedAt = isoOrNull(live.started_at ?? live.startedAt);
+      if (startedAt) {
+        next.startedAt = startedAt;
+        const startMs = Date.parse(startedAt);
+        if (Number.isFinite(startMs) && effectiveNow >= startMs) {
+          next.elapsedMinutes = Math.round(((effectiveNow - startMs) / 60000) * 10) / 10;
+        }
+      }
+      const heartbeatAt = isoOrNull(live.heartbeat_at ?? live.heartbeatAt ?? live.updated_at ?? live.updatedAt);
+      if (heartbeatAt) next.heartbeatAt = heartbeatAt;
+      const lastProgressAt = isoOrNull(live.last_progress_at ?? live.lastProgressAt);
+      if (lastProgressAt) next.lastProgressAt = lastProgressAt;
+      if (typeof live.last_progress_kind === 'string' && live.last_progress_kind.trim()) {
+        next.lastProgressKind = shortTriageText(live.last_progress_kind, 40);
+      }
+      if (!next.lastActivityAt && (lastProgressAt || heartbeatAt)) {
+        next.lastActivityAt = lastProgressAt ?? heartbeatAt;
+      }
+      if (!next.tokens && isPlainObject(live.tokens)) next.tokens = live.tokens;
+      const attempt = triageInt(live.attempt, { min: 1, max: 100 });
+      if (attempt !== null) next.attempt = attempt;
+      const maxAttempts = triageInt(live.max_attempts ?? live.maxAttempts, { min: 1, max: 10 });
+      if (maxAttempts !== null) next.maxAttempts = maxAttempts;
+      const timeoutMinutes = finiteOrNull(live.timeout_minutes ?? live.timeoutMinutes);
+      if (timeoutMinutes !== null && timeoutMinutes > 0) {
+        next.budget = { ...(isPlainObject(next.budget) ? next.budget : {}), maxMinutes: timeoutMinutes };
+      }
+      const timeoutReason = typeof live.timeout_reason === 'string' && live.timeout_reason.trim()
+        ? shortTriageText(live.timeout_reason, 40)
+        : (isPlainObject(live.timeout) && typeof live.timeout.reason === 'string'
+          ? shortTriageText(live.timeout.reason, 40)
+          : null);
+      if (timeoutReason) next.timeoutReason = timeoutReason;
+    }
+    if (retry) {
+      if (next.attempt === null || next.attempt === undefined) {
+        const attempt = triageInt(retry.attempt, { min: 1, max: 100 });
+        if (attempt !== null) next.attempt = attempt;
+      }
+      if (next.maxAttempts === null || next.maxAttempts === undefined) {
+        const maxAttempts = triageInt(retry.max_attempts, { min: 1, max: 10 });
+        if (maxAttempts !== null) next.maxAttempts = maxAttempts;
+      }
+      const notBefore = isoOrNull(retry.not_before);
+      if (notBefore) next.retryNotBefore = notBefore;
+      if (typeof retry.timeout_reason === 'string' && retry.timeout_reason.trim()) {
+        next.timeoutReason = shortTriageText(retry.timeout_reason, 40);
+      }
+      const elapsed = triageInt(retry.elapsed_ms, { min: 0, max: 7 * 24 * 60 * 60 * 1000 });
+      if (elapsed !== null) next.timeoutElapsedMs = elapsed;
+      const limit = triageInt(retry.limit_ms, { min: 0, max: 7 * 24 * 60 * 60 * 1000 });
+      if (limit !== null) next.timeoutLimitMs = limit;
+      if (typeof retry.changed_since_previous === 'string' && retry.changed_since_previous.trim()) {
+        next.changedSincePrevious = shortTriageText(retry.changed_since_previous, 300);
+      }
+    }
+    if (next.status === 'waiting' && next.waitingSince) {
+      const sinceMs = Date.parse(next.waitingSince);
+      if (Number.isFinite(sinceMs) && effectiveNow >= sinceMs) {
+        next.waitingElapsedMinutes = Math.round(((effectiveNow - sinceMs) / 60000) * 10) / 10;
+      }
+    }
+    return next;
+  });
+}
+
+async function readLane(queueDir, lane, laneNames, claimArtifacts = null, historyArtifacts = null, now = new Date()) {
   const { queueId, cards: rawCards } = await readLaneQueue(queueDir, lane);
   const outbox = await readFirstJson(queueDir, [lane.queueOutbox, ...lane.mirrorQueueOutbox]);
   const currentOutbox = await readFirstJson(queueDir, [lane.outbox, ...lane.mirrorOutbox]);
@@ -1409,7 +1579,8 @@ async function readLane(queueDir, lane, laneNames, claimArtifacts = null, histor
   }
   const waitingFile = await readJson(join(queueDir, `waiting-${lane.name}.json`));
   const waitingById = collectWaitingEntries(outbox, waitingFile);
-  const cards = applyOutboxStatuses(rawCards, outbox, currentOutbox).map((card) => {
+  const statusCards = applyOutboxStatuses(rawCards, outbox, currentOutbox);
+  const cards = statusCards.map((card) => {
     const normalized = normalizeCard(card, lane.name, laneNames);
     const id = String(normalized.id ?? '');
     const withClaim = {
@@ -1430,7 +1601,7 @@ async function readLane(queueDir, lane, laneNames, claimArtifacts = null, histor
     };
   });
   return {
-    cards,
+    cards: applyCardRuntimeMeta(cards, { currentOutbox, state, now }),
     meta: {
       lane: lane.name,
       queueId,
@@ -2339,7 +2510,7 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
   const laneNames = laneDefs.map((lane) => lane.name);
   const claimArtifacts = readCardClaims(queueDir, { now });
   const historyArtifacts = readCardHistory(queueDir);
-  const laneResults = await Promise.all(laneDefs.map((lane) => readLane(queueDir, lane, laneNames, claimArtifacts, historyArtifacts)));
+  const laneResults = await Promise.all(laneDefs.map((lane) => readLane(queueDir, lane, laneNames, claimArtifacts, historyArtifacts, now)));
   const queueCards = laneResults.flatMap((result) => result.cards);
   const stopGlobal = await exists(join(queueDir, 'STOP'));
   const stopLanes = {};
@@ -2383,7 +2554,8 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     const cost = report.costUsd ?? finiteOrNull(session?.costUsd);
     return { ...report, costUsd: cost };
   });
-  const cards = enrichCardsWithReports(queueCards, reports, sessions, now);
+  const needsMeMap = await readTriageNeedsMe(queueDir, laneNames);
+  const cards = applyNeedsMeToCards(enrichCardsWithReports(queueCards, reports, sessions, now), needsMeMap);
   const counts = deriveCounts(cards);
   const analytics = buildRealAnalytics({ cards, reports, sessions, now });
   const totals = { ...deriveTotals(cards), sevenDays: analytics.sevenDays };

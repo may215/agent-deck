@@ -1,6 +1,6 @@
 # Agent Deck Collector
 Local read-only Node collector. Zero dependencies, Node 20+.
-Collector `1.3.0` adds exclusive card claim and timestamped card history artifacts (Delta 23, see "Card claims + history" below); `1.2.0` added immediate progress events over SSE, stream heartbeat, reconnect without duplicates (`Last-Event-ID`/`since`) and `/api/events` replay.
+Collector `1.4.0` adds per-card timeout/heartbeat runtime metadata (elapsed, time limit, last heartbeat/progress, attempt, timeout and needs-me reasons) plus timeout evidence on failures; `1.3.0` added exclusive card claim and timestamped card history artifacts (Delta 23, see "Card claims + history" below); `1.2.0` added immediate progress events over SSE, stream heartbeat, reconnect without duplicates (`Last-Event-ID`/`since`) and `/api/events` replay.
 
 ```bash
 AGENT_DECK_QUEUE_DIR=/path/to/queue npm start

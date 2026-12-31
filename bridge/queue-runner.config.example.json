@@ -69,5 +69,9 @@
     "maxReportTotalChars": 2000,
     "maxDiffStatChars": 2000,
     "maxChangedFiles": 50
+  },
+  "timeoutWatchdog": {
+    "enabled": true,
+    "stallTimeoutMs": 600000
   }
 }

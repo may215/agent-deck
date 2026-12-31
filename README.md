@@ -3,7 +3,7 @@
 # Agent Deck
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-4f46e5.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.6.0-6366f1.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.7.0-6366f1.svg)](CHANGELOG.md)
 [![Tests](https://img.shields.io/badge/tests-everything%20covered-22c55e.svg)](docs/testing.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg?logo=node.js&logoColor=white)](docs/install.md)
 [![OpenCode](https://img.shields.io/badge/adapter-OpenCode-312e81.svg)](docs/adapters.md)

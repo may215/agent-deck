@@ -16,6 +16,16 @@ export type FailureClassification = 'budget' | 'transient' | 'error' | 'decision
 
 export type FailureTriageState = 'retrying' | 'requeued' | 'split' | 'parked' | 'archived';
 
+export interface FailurePreviousAttempt {
+  attempt?: number | null;
+  elapsedMs?: number | null;
+  limitMs?: number | null;
+  reason?: string | null;
+  startedAt?: string | null;
+  endedAt?: string | null;
+  lastProgressKind?: string | null;
+}
+
 export interface FailureTriageEvidence {
   classification: FailureClassification | null;
   attempts: number | null;
@@ -26,6 +36,16 @@ export interface FailureTriageEvidence {
   reason: string | null;
   auditRef: string | null;
   nextAttemptAt: string | null;
+  // Additive timeout watchdog evidence (absent on legacy entries).
+  timeoutReason?: string | null;
+  elapsedMs?: number | null;
+  limitMs?: number | null;
+  startedAt?: string | null;
+  endedAt?: string | null;
+  lastProgressAt?: string | null;
+  lastProgressKind?: string | null;
+  changedSincePrevious?: string | null;
+  previousAttempt?: FailurePreviousAttempt | null;
 }
 
 export interface FailureAuditSummary {
@@ -223,6 +243,20 @@ export interface DeckCard {
   modelSwitches?: ModelSwitchEvent[] | null;
   claim?: CardClaim | null;
   history?: CardHistoryEvent[];
+  // Additive heartbeat/timeout/attempt runtime metadata from the collector.
+  heartbeatAt?: string | null;
+  lastProgressAt?: string | null;
+  lastProgressKind?: string | null;
+  attempt?: number | null;
+  maxAttempts?: number | null;
+  retryNotBefore?: string | null;
+  timeoutReason?: string | null;
+  timeoutElapsedMs?: number | null;
+  timeoutLimitMs?: number | null;
+  waitingElapsedMinutes?: number | null;
+  needsMeReason?: string | null;
+  needsMeClassification?: FailureClassification | null;
+  changedSincePrevious?: string | null;
 }
 
 export type SessionStatus = 'busy' | 'idle' | 'error';

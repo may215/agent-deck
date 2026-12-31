@@ -62,6 +62,17 @@ export interface TranslationDict {
   failureTriageChildren: string;
   failureTriageClassification: string;
   failureTriageEvidence: string;
+  runtimeElapsed: string;
+  runtimeTimeLimit: string;
+  runtimeLastHeartbeat: string;
+  runtimeLastProgress: string;
+  runtimeTimeoutReason: string;
+  runtimeNeedsMeReason: string;
+  timeoutReasonStall: string;
+  timeoutReasonTotalBudget: string;
+  timeoutNeedsMeMaxAttempts: string;
+  timeoutNeedsMeOther: string;
+  runtimeChangedSincePrevious: string;
   failureReasonLabel: string;
   failureSourceReport: string;
   failureSourceOutbox: string;
@@ -822,6 +833,17 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     failureTriageChildren: 'תתי-כרטיסים',
     failureTriageClassification: 'סיווג',
     failureTriageEvidence: 'ראיות',
+    runtimeElapsed: 'זמן שעבר',
+    runtimeTimeLimit: 'גבול זמן',
+    runtimeLastHeartbeat: 'דופק אחרון',
+    runtimeLastProgress: 'התקדמות אחרונה',
+    runtimeTimeoutReason: 'סיבת timeout',
+    runtimeNeedsMeReason: 'צריך אותי',
+    timeoutReasonStall: 'אין התקדמות',
+    timeoutReasonTotalBudget: 'חריגת תקציב זמן',
+    timeoutNeedsMeMaxAttempts: 'מקסימום ניסיונות',
+    timeoutNeedsMeOther: 'דורש טיפול',
+    runtimeChangedSincePrevious: 'מה השתנה מהניסיון הקודם',
     failureReasonLabel: 'סיבה',
     failureSourceReport: 'דוח',
     failureSourceOutbox: 'outbox',
@@ -1579,6 +1601,17 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     failureTriageChildren: 'Children',
     failureTriageClassification: 'Classification',
     failureTriageEvidence: 'Evidence',
+    runtimeElapsed: 'Elapsed',
+    runtimeTimeLimit: 'Time limit',
+    runtimeLastHeartbeat: 'Last heartbeat',
+    runtimeLastProgress: 'Last progress',
+    runtimeTimeoutReason: 'Timeout reason',
+    runtimeNeedsMeReason: 'Needs me',
+    timeoutReasonStall: 'No progress (stalled)',
+    timeoutReasonTotalBudget: 'Time budget exceeded',
+    timeoutNeedsMeMaxAttempts: 'Max attempts reached',
+    timeoutNeedsMeOther: 'Needs attention',
+    runtimeChangedSincePrevious: 'Changed since previous attempt',
     failureReasonLabel: 'Reason',
     failureSourceReport: 'Report',
     failureSourceOutbox: 'outbox',

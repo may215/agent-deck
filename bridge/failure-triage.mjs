@@ -19,6 +19,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { redactSecrets, short } from './queue-runner.mjs';
+import { sanitizeAttemptSnapshot } from './card-timeout.mjs';
 
 export const FAILURE_CLASSES = Object.freeze(['budget', 'transient', 'error', 'decision']);
 export const FAILURE_AUDIT_FILE = 'failure-audit.jsonl';
@@ -76,10 +77,14 @@ export function normalizeFailureTriageConfig(raw, env = {}) {
     if (v === '1' || v === 'true') enabled = true;
     else if (v === '0' || v === 'false') enabled = false;
   }
+  const envMax = env ? env.AGENT_DECK_BRIDGE_MAX_ATTEMPTS : undefined;
+  const maxRaw = envMax !== undefined && envMax !== null && envMax !== '' ? envMax : obj.maxAttempts;
+  const envDelay = env ? env.AGENT_DECK_BRIDGE_RETRY_DELAY_MS : undefined;
+  const delayRaw = envDelay !== undefined && envDelay !== null && envDelay !== '' ? envDelay : obj.retryDelayMs;
   return {
     enabled,
-    maxAttempts: positiveInt(obj.maxAttempts, DEFAULT_FAILURE_TRIAGE_CONFIG.maxAttempts, { min: 1, max: 10 }),
-    retryDelayMs: nonNegativeInt(obj.retryDelayMs, DEFAULT_FAILURE_TRIAGE_CONFIG.retryDelayMs, { max: 3600000 }),
+    maxAttempts: positiveInt(maxRaw, DEFAULT_FAILURE_TRIAGE_CONFIG.maxAttempts, { min: 1, max: 10 }),
+    retryDelayMs: nonNegativeInt(delayRaw, DEFAULT_FAILURE_TRIAGE_CONFIG.retryDelayMs, { max: 3600000 }),
     minChildBudget: positiveInt(obj.minChildBudget, DEFAULT_FAILURE_TRIAGE_CONFIG.minChildBudget, { min: 1 }),
     maxSplitDepth: nonNegativeInt(obj.maxSplitDepth, DEFAULT_FAILURE_TRIAGE_CONFIG.maxSplitDepth, { max: 5 }),
     splitCount: positiveInt(obj.splitCount, DEFAULT_FAILURE_TRIAGE_CONFIG.splitCount, { min: 2, max: 4 }),
@@ -263,6 +268,24 @@ function sanitizeEvidence(raw, filters = {}) {
   }
   if (Number.isFinite(Number(src.child_budget)) && Number(src.child_budget) > 0) {
     out.child_budget = Math.floor(Number(src.child_budget));
+  }
+  // Timeout watchdog evidence (additive; only present when reported).
+  if (typeof src.timeout_reason === 'string' && src.timeout_reason.trim()) {
+    out.timeout_reason = short(src.timeout_reason, 40);
+  }
+  for (const key of ['elapsed_ms', 'limit_ms', 'total_limit_ms', 'stall_timeout_ms']) {
+    const n = Number(src[key]);
+    if (Number.isFinite(n) && n >= 0) out[key] = Math.floor(n);
+  }
+  for (const key of ['started_at', 'ended_at', 'last_progress_at', 'last_progress_kind']) {
+    if (typeof src[key] === 'string' && src[key].trim()) out[key] = short(src[key], 60);
+  }
+  const prev = sanitizeAttemptSnapshot(src.previous_attempt);
+  if (prev) out.previous_attempt = prev;
+  if (typeof src.changed_since_previous === 'string' && src.changed_since_previous.trim()) {
+    out.changed_since_previous = short(src.changed_since_previous, 300);
+  } else if (isPlainObject(src.changed_since_previous) && typeof src.changed_since_previous.summary === 'string') {
+    out.changed_since_previous = short(src.changed_since_previous.summary, 300);
   }
   return out;
 }
@@ -490,9 +513,27 @@ export function sanitizeRetryState(raw) {
       source_card_id: source,
       classification: FAILURE_CLASSES.includes(value.classification) ? value.classification : 'transient',
     };
+    if (Number.isFinite(Number(value.max_attempts)) && Number(value.max_attempts) >= 1) {
+      entry.max_attempts = Math.min(Math.floor(Number(value.max_attempts)), 10);
+    }
     if (typeof value.updated_at === 'string' && Number.isFinite(Date.parse(value.updated_at))) {
       entry.updated_at = value.updated_at;
     }
+    // Additive timeout/attempt metadata (kept only when valid, bounded).
+    if (typeof value.timeout_reason === 'string' && value.timeout_reason.trim()) {
+      entry.timeout_reason = short(value.timeout_reason, 40);
+    }
+    for (const numKey of ['elapsed_ms', 'limit_ms', 'total_limit_ms', 'stall_timeout_ms']) {
+      const n = Number(value[numKey]);
+      if (Number.isFinite(n) && n >= 0) entry[numKey] = Math.floor(n);
+    }
+    for (const strKey of ['started_at', 'ended_at', 'last_progress_at', 'last_progress_kind', 'changed_since_previous']) {
+      if (typeof value[strKey] === 'string' && value[strKey].trim()) {
+        entry[strKey] = short(value[strKey], strKey === 'changed_since_previous' ? 300 : 60);
+      }
+    }
+    const prevAttempt = sanitizeAttemptSnapshot(value.previous_attempt ?? value.last_attempt);
+    if (prevAttempt) entry.previous_attempt = prevAttempt;
     out[key] = entry;
     count += 1;
   }
@@ -596,6 +637,40 @@ export function triageFailure({
     result?.error ?? (result?.state ? `state=${result.state}` : `classification=${classification}`),
     maxErrorChars
   );
+  const timeoutInfo = isPlainObject(result?.timeout) ? result.timeout : null;
+  const currentAttempt = timeoutInfo ? sanitizeAttemptSnapshot({
+    attempt,
+    started_at: timeoutInfo.started_at,
+    ended_at: timeoutInfo.ended_at,
+    elapsed_ms: timeoutInfo.elapsed_ms,
+    limit_ms: timeoutInfo.limit_ms,
+    total_limit_ms: timeoutInfo.total_limit_ms ?? timeoutInfo.limit_ms,
+    stall_timeout_ms: timeoutInfo.stall_timeout_ms,
+    reason: timeoutInfo.reason,
+    last_progress_at: timeoutInfo.last_progress_at,
+    last_progress_kind: timeoutInfo.last_progress_kind,
+    state: 'timeout',
+    error: lastError,
+  }) : null;
+  const timeoutEvidence = () => {
+    if (!timeoutInfo) return {};
+    const since = timeoutInfo.since_previous;
+    return {
+      timeout_reason: typeof timeoutInfo.reason === 'string' ? timeoutInfo.reason : 'timeout',
+      elapsed_ms: timeoutInfo.elapsed_ms,
+      limit_ms: timeoutInfo.limit_ms,
+      total_limit_ms: timeoutInfo.total_limit_ms,
+      stall_timeout_ms: timeoutInfo.stall_timeout_ms,
+      started_at: timeoutInfo.started_at,
+      ended_at: timeoutInfo.ended_at,
+      last_progress_at: timeoutInfo.last_progress_at,
+      last_progress_kind: timeoutInfo.last_progress_kind,
+      previous_attempt: timeoutInfo.previous_attempt ?? retryEntry?.previous_attempt ?? null,
+      changed_since_previous: isPlainObject(since)
+        ? since.summary
+        : (typeof since === 'string' ? since : retryEntry?.changed_since_previous ?? null),
+    };
+  };
   const baseEvidence = (ref) => sanitizeEvidence({
     classification,
     attempts: attempt,
@@ -606,6 +681,7 @@ export function triageFailure({
     source_card_id: sourceId,
     audit_ref: ref,
     last_failed_at: at,
+    ...timeoutEvidence(),
   }, filters);
 
   // Transient before max attempts: schedule a delayed retry, same card stays
@@ -614,13 +690,31 @@ export function triageFailure({
     const retryDelayMs = t.retryDelayMs;
     const notBefore = new Date(ms + retryDelayMs).toISOString();
     if (retries) {
-      retries[card.id] = {
+      const retryEntryOut = {
         attempt: attempt + 1,
+        max_attempts: maxAttempts,
         not_before: notBefore,
         source_card_id: sourceId,
         classification: 'transient',
         updated_at: at,
       };
+      if (timeoutInfo) {
+        retryEntryOut.timeout_reason = typeof timeoutInfo.reason === 'string' ? timeoutInfo.reason : 'timeout';
+        for (const numKey of ['elapsed_ms', 'limit_ms', 'total_limit_ms', 'stall_timeout_ms']) {
+          const n = Number(timeoutInfo[numKey]);
+          if (Number.isFinite(n) && n >= 0) retryEntryOut[numKey] = Math.floor(n);
+        }
+        for (const strKey of ['started_at', 'ended_at', 'last_progress_at', 'last_progress_kind']) {
+          if (typeof timeoutInfo[strKey] === 'string' && timeoutInfo[strKey].trim()) {
+            retryEntryOut[strKey] = short(timeoutInfo[strKey], 60);
+          }
+        }
+        if (currentAttempt) retryEntryOut.previous_attempt = currentAttempt;
+        if (isPlainObject(timeoutInfo.since_previous) && typeof timeoutInfo.since_previous.summary === 'string') {
+          retryEntryOut.changed_since_previous = short(timeoutInfo.since_previous.summary, 300);
+        }
+      }
+      retries[card.id] = retryEntryOut;
     }
     const ref = auditRef(laneName, card.id, 'retried', at);
     const evidence = { ...baseEvidence(ref), next_attempt_at: notBefore };
@@ -650,6 +744,17 @@ export function triageFailure({
         next_attempt_at: notBefore,
         source_card_id: sourceId,
         audit_ref: ref,
+        ...(timeoutInfo ? {
+          timeout: {
+            reason: typeof timeoutInfo.reason === 'string' ? timeoutInfo.reason : 'timeout',
+            elapsed_ms: Number.isFinite(Number(timeoutInfo.elapsed_ms)) ? Math.floor(Number(timeoutInfo.elapsed_ms)) : null,
+            limit_ms: Number.isFinite(Number(timeoutInfo.limit_ms)) ? Math.floor(Number(timeoutInfo.limit_ms)) : null,
+            previous_attempt: currentAttempt,
+            changed_since_previous: isPlainObject(timeoutInfo.since_previous)
+              ? timeoutInfo.since_previous.summary
+              : (timeoutInfo.since_previous ?? null),
+          },
+        } : {}),
       },
     };
   }

@@ -2,6 +2,15 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [2.7.0] - 2026-12-31 (Card Timeout Watchdog)
+### Added
+- **Per-card runtime strip (`CardRuntimeMeta`)** on every running/waiting/failed/parked card and in the card drawer: elapsed, time limit, last heartbeat, last progress, attempt x/y, timeout reason (stalled / time budget exceeded) and needs-me reason (max attempts / needs attention), with accessible aria-labels and stable data attributes.
+- **Data mapping:** additive `DeckCard` runtime fields (`heartbeatAt`, `lastProgressAt`, `lastProgressKind`, `attempt`, `maxAttempts`, `retryNotBefore`, `timeoutReason`, `timeoutElapsedMs`, `timeoutLimitMs`, `waitingElapsedMinutes`, `needsMeReason`, `changedSincePrevious`) and timeout evidence fields on failures; adapter maps them null-safely, legacy cards unchanged.
+- **Failure badge + needs-me inbox** surface timeout reason and what changed since the previous attempt (HE/EN).
+- **Collector 1.4.0** attaches heartbeat/elapsed/limit/attempt/timeout metadata to cards and timeout evidence to failures.
+- **Regression tests:** `tests/cardTimeout.test.ts` (adapter null-safety, translation keys, SSR board HE/EN render for running/waiting/failed cards, badge + inbox evidence).
+- Version bumped to `2.7.0`.
+
 ## [2.6.0] - 2026-12-31 (Delta 23 — Card Claim & History)
 ### Added
 - **Exclusive card claim UI:** `CardClaimBadge` on Queue Board cards shows the single holder (agent · lane), active/expired lease state, remaining lease time and listener count (`data-claim-state`, `data-claim-holder`, `data-claim-listeners`) with accessible aria-labels; a Claim Monitor strip (`data-claim-monitor`) shows active/expired claims, listeners and holders.

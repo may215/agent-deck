@@ -8,6 +8,7 @@ import {LiquidProgressBar, StatusCapsule, type CapsuleTone} from './GlassPrimiti
 import {ModelTag, getModelLabel} from './ModelTag.tsx';
 import {ModelSwitchHistory} from './ModelSwitchHistory.tsx';
 import {CardClaimHistory} from './CardClaim.tsx';
+import {CardRuntimeMeta} from './CardRuntime.tsx';
 import type {PendingControlModalRequest} from './ControlConfirmModal.tsx';
 
 interface CardDetailDrawerProps {
@@ -223,6 +224,8 @@ export function CardDetailDrawer({
             </dd>
           </div>
         </dl>
+
+        <CardRuntimeMeta card={card} t={t} />
 
         {/* Model Switch History */}
         <div className="border-t border-[var(--surface-divider)] pt-4">

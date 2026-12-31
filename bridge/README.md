@@ -386,3 +386,29 @@ Behavior:
   symlinks ignored, malformed skipped, redacted) and computes active/expired
   state from timestamps. Each card gets `claim` + `history`; the snapshot adds
   top-level `cardClaims` and `cardHistory`.
+
+## Card timeout watchdog
+
+Every card has a total time budget (`timeout_minutes`, clamped to
+`minTimeoutMinutes`..`maxTimeoutMinutes`) and a heartbeat written on every
+card poll: `started_at`, `heartbeat_at`, `last_progress_at`,
+`last_progress_kind` (`start` | `tokens` | `event` | `file`), `elapsed_ms`,
+`timeout_minutes`, `timeout_ms`, `stall_timeout_ms`, `attempt` and
+`max_attempts`. Progress is detected from token/context growth, session event
+updates and a lightweight workspace fingerprint. Config `timeoutWatchdog`
+`{enabled: true, stallTimeoutMs: 600000}` (env `AGENT_DECK_BRIDGE_TIMEOUT_WATCHDOG=0/1`,
+`AGENT_DECK_BRIDGE_STALL_TIMEOUT_MS`).
+
+- No progress past `stallTimeoutMs` (`timeout_reason: 'stall'`) or elapsed
+  time past the total budget even while heartbeating
+  (`timeout_reason: 'total-budget'`) is an explicit `state: 'timeout'`.
+- On timeout the runner safely interrupts the session
+  (`POST /api/session/:id/interrupt`), records the `timeout` block (reason,
+  elapsed_ms, limit_ms, last progress, attempt, previous_attempt,
+  since_previous) and returns the card to the queue with attempt+1 (via
+  failure triage transient retry). Lane/directory/claim locks are released in
+  `finally` so the queue continues to the next card immediately.
+- After `failureTriage.maxAttempts` the card is parked in `needs-me.json` with
+  timeout evidence (attempts, timestamps, reason, elapsed/limit, previous
+  attempt, changed_since_previous, audit ref). Env overrides
+  `AGENT_DECK_BRIDGE_MAX_ATTEMPTS`, `AGENT_DECK_BRIDGE_RETRY_DELAY_MS`.

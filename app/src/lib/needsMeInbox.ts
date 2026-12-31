@@ -368,6 +368,20 @@ export function collectInboxItems(
         detailEnParts.push(`Evidence: ${evidenceText}`);
         detailHeParts.push(`ראיות: ${evidenceText}`);
       }
+      if (failure.evidence?.timeoutReason) {
+        const toHe =
+          failure.evidence.timeoutReason === 'stall'
+            ? 'אין התקדמות'
+            : failure.evidence.timeoutReason === 'total-budget'
+              ? 'חריגת תקציב זמן'
+              : failure.evidence.timeoutReason;
+        detailEnParts.push(`Timeout reason: ${failure.evidence.timeoutReason}`);
+        detailHeParts.push(`סיבת timeout: ${toHe}`);
+      }
+      if (failure.evidence?.changedSincePrevious) {
+        detailEnParts.push(`Changed since previous: ${failure.evidence.changedSincePrevious}`);
+        detailHeParts.push(`מה השתנה מהניסיון הקודם: ${failure.evidence.changedSincePrevious}`);
+      }
     }
     const triageFields: Partial<NeedsMeItem> =
       parked || failure.classification || failure.resolution
