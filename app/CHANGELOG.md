@@ -2,6 +2,14 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [2.8.0] - 2026-12-31 (Lane-Colored Card Frames)
+### Added
+- **Lane frame + tag:** every card gets a consistent lane-colored frame and visible text tag — main = blue "ראשי"/"Main", side = purple "צד"/"Side", missing/unknown lane = neutral slate "לא ידוע"/"Unknown" (never guessed). Rendered across board columns (waiting, running, parked, done, failures), card/report drawers, Overview running card, Command Palette search, Tokens list and Needs-Me inbox (`LaneFrame.tsx`, `laneVisuals.ts`; `data-card-lane-kind`, `data-lane-frame`, `data-lane-tag`).
+- **Visible legend:** Queue Board shows `LaneLegend` with color swatches and labels for main/side/unknown (`data-lane-legend`).
+- **Accessibility:** WCAG AA contrast for tag text (>=4.5:1) and frame boundaries (>=3:1) in light and dark themes; lane never color-only; focus ring offset, running/parked state styles and selection remain visible.
+- **Regression tests:** `tests/laneFrame.test.ts`.
+- Version bumped to `2.8.0`.
+
 ## [2.7.0] - 2026-12-31 (Card Timeout Watchdog)
 ### Added
 - **Per-card runtime strip (`CardRuntimeMeta`)** on every running/waiting/failed/parked card and in the card drawer: elapsed, time limit, last heartbeat, last progress, attempt x/y, timeout reason (stalled / time budget exceeded) and needs-me reason (max attempts / needs attention), with accessible aria-labels and stable data attributes.

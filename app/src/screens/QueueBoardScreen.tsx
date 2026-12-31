@@ -53,7 +53,9 @@ import {
 import {ModelTag} from '../components/ModelTag.tsx';
 import {CardClaimBadge} from '../components/CardClaim.tsx';
 import {CardRuntimeMeta, getTimeoutReasonKey} from '../components/CardRuntime.tsx';
+import {LaneBadge, LaneLegend} from '../components/LaneFrame.tsx';
 import {deriveClaimOverview} from '../lib/cardClaims.ts';
+import {getLaneFrameClass, getLaneVisualKind} from '../lib/laneVisuals.ts';
 
 interface QueueBoardScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -251,8 +253,11 @@ function QueueCardButton({
       type="button"
       onClick={() => onSelect(card)}
       onMouseMove={handleMouseMove}
+      data-card-lane-kind={getLaneVisualKind(card.lane)}
+      data-lane-frame={getLaneVisualKind(card.lane)}
       className={[
-        'liquid-glass-card liquid-glass-interactive overflow-hidden w-full text-start rounded-xl p-4 flex flex-col gap-3 focus-visible:outline-2 focus-visible:outline-indigo-600 active:scale-[0.99]',
+        'liquid-glass-card liquid-glass-interactive overflow-hidden w-full text-start rounded-xl p-4 flex flex-col gap-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 active:scale-[0.99]',
+        getLaneFrameClass(card.lane),
         isRunning && !stale && !animationsPaused ? 'liquid-glass-running' : '',
         isParked ? 'liquid-glass-parked' : '',
         flashState === 'ignite' && !reducedMotion ? 'card-flash-ignite' : '',
@@ -299,11 +304,7 @@ function QueueCardButton({
           <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 font-mono text-[11px] text-indigo-800 dark:text-indigo-200">
             {getSourceToolLabel(card.sourceTool, locale)}
           </span>
-          {card.lane && (
-            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] text-cyan-950 dark:text-cyan-100">
-              {getLaneDisplayLabel(card.lane, t)}
-            </span>
-          )}
+          <LaneBadge lane={card.lane} t={t} />
           {needsMe && (
             <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[11px] font-bold text-amber-950 dark:text-amber-100">
               {t.needsMeTag}
@@ -593,7 +594,7 @@ export function QueueBoardScreen({
                   key={lane}
                   className="inline-flex flex-wrap items-center gap-1.5 text-xs leading-4 text-slate-700 dark:text-slate-200"
                 >
-                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] font-medium text-cyan-950 dark:text-cyan-100">
+                  <span className={`lane-tag lane-frame-${getLaneVisualKind(lane)}`}>
                     {label}
                   </span>
                   <span className="font-mono tabular-nums">
@@ -634,6 +635,8 @@ export function QueueBoardScreen({
             </button>
           )}
         </div>
+
+        <LaneLegend t={t} />
 
         {/* Claim monitor strip: single-holder claims, lease states and listeners */}
         <div
@@ -867,10 +870,16 @@ export function QueueBoardScreen({
               {failureView.map((failure) => {
                 const kindLabel = t[getFailureKindTranslationKey(failure.kind)];
                 const matchedCard = snapshot.cards.find((card) => card.id === failure.cardId) ?? null;
+                const failureLaneKind = getLaneVisualKind(failure.lane);
                 return (
                   <div
                     key={`${failure.id}-${failure.source}-${failure.occurredAt ?? ''}`}
-                    className="rounded-xl p-3 border border-red-500/30 bg-red-500/5 flex flex-col gap-2"
+                    data-card-lane-kind={failureLaneKind}
+                    data-lane-frame={failureLaneKind}
+                    className={[
+                      'rounded-xl p-3 bg-red-500/5 flex flex-col gap-2',
+                      getLaneFrameClass(failure.lane),
+                    ].join(' ')}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span
@@ -883,11 +892,7 @@ export function QueueBoardScreen({
                       >
                         {kindLabel}
                       </span>
-                      {failure.lane && (
-                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[11px] leading-4 text-cyan-950 dark:text-cyan-100">
-                          {getLaneDisplayLabel(failure.lane, t)}
-                        </span>
-                      )}
+                      <LaneBadge lane={failure.lane} t={t} />
                     </div>
                     <FailureTriageBadge failure={failure} t={t} />
                     <p className="text-xs leading-4 font-bold text-slate-900 dark:text-white break-words">

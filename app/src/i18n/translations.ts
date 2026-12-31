@@ -41,6 +41,10 @@ export interface TranslationDict {
   laneCountsLabel: string;
   filterAllLanes: string;
   laneStuckLabel: string;
+  laneTagMain: string;
+  laneTagSide: string;
+  laneTagUnknown: string;
+  laneLegendTitle: string;
   needsMeTag: string;
   failuresColumnTitle: string;
   failuresTodayLabel: string;
@@ -812,6 +816,10 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     laneCountsLabel: 'לפי מסלול',
     filterAllLanes: 'כל המסלולים',
     laneStuckLabel: 'תקוע',
+    laneTagMain: 'ראשי',
+    laneTagSide: 'צד',
+    laneTagUnknown: 'לא ידוע',
+    laneLegendTitle: 'מקרא מסלולים',
     needsMeTag: 'צריך אותי',
     failuresColumnTitle: 'כשלים',
     failuresTodayLabel: 'כשלים היום',
@@ -1580,6 +1588,10 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     laneCountsLabel: 'By lane',
     filterAllLanes: 'All lanes',
     laneStuckLabel: 'Stuck',
+    laneTagMain: 'Main',
+    laneTagSide: 'Side',
+    laneTagUnknown: 'Unknown',
+    laneLegendTitle: 'Lane legend',
     needsMeTag: 'Needs me',
     failuresColumnTitle: 'Failures',
     failuresTodayLabel: 'Failures today',

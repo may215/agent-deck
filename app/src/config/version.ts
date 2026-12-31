@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.7.0';
+export const APP_VERSION = '2.8.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -13,6 +13,15 @@ export interface VersionReleaseNote {
 }
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
+  {
+    version: '2.8.0',
+    stage: 7,
+    date: '2026-12-31',
+    summaryEn:
+      'Lane-colored card frames (`v2.8.0`): every card has a consistent frame color by lane (main = blue, side = purple, unknown = neutral slate) with a visible text tag (Main / Side / Unknown) across the board columns (waiting, running, parked, done, failures), card details, search palette, token list and needs-me inbox. A visible lane color legend sits on the board; colors pass WCAG AA contrast in light and dark themes; frames never rely on color alone and keep focus, running and parked states visible.',
+    summaryHe:
+      'מסגרות צבעוניות לפי מסלול (`v2.8.0`): לכל כרטיס מסגרת בצבע עקבי לפי המסלול (ראשי = כחול, צד = סגול, לא ידוע = אפור ניטרלי) עם תג טקסט גלוי (ראשי / צד / לא ידוע) בכל עמודות הלוח (ממתין, רץ, חונה, הסתיים, כשלים), בפרטי הכרטיס, בחיפוש, ברשימת הטוקנים ובתיבת "צריך אותי". מקרא צבעים גלוי מוצג בלוח; הצבעים עוברים ניגודיות WCAG AA בהיר וכהה; המסגרת אף פעם לא מסתמכת על צבע בלבד ושומרת על פוקוס ומצבי ריצה/חניה.',
+  },
   {
     version: '2.7.0',
     stage: 7,

@@ -9,6 +9,8 @@ import {ModelTag, getModelLabel} from './ModelTag.tsx';
 import {ModelSwitchHistory} from './ModelSwitchHistory.tsx';
 import {CardClaimHistory} from './CardClaim.tsx';
 import {CardRuntimeMeta} from './CardRuntime.tsx';
+import {LaneBadge} from './LaneFrame.tsx';
+import {getLaneFrameClass, getLaneVisualKind} from '../lib/laneVisuals.ts';
 import type {PendingControlModalRequest} from './ControlConfirmModal.tsx';
 
 interface CardDetailDrawerProps {
@@ -135,7 +137,12 @@ export function CardDetailDrawer({
 
       <aside
         ref={drawerRef}
-        className="liquid-glass-drawer relative z-10 m-3 sm:m-4 w-full max-w-xl rounded-2xl p-6 flex flex-col gap-5 overflow-y-auto max-h-[calc(100vh-32px)]"
+        data-card-lane-kind={getLaneVisualKind(card.lane)}
+        data-lane-frame={getLaneVisualKind(card.lane)}
+        className={[
+          'liquid-glass-drawer relative z-10 m-3 sm:m-4 w-full max-w-xl rounded-2xl p-6 flex flex-col gap-5 overflow-y-auto max-h-[calc(100vh-32px)]',
+          getLaneFrameClass(card.lane),
+        ].join(' ')}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
@@ -160,8 +167,9 @@ export function CardDetailDrawer({
             >
               {card.title}
             </h2>
-            <div>
+            <div className="flex flex-wrap items-center gap-2">
               <StatusCapsule tone={statusMeta.tone} label={statusMeta.label} stale={stale} />
+              <LaneBadge lane={card.lane} t={t} />
             </div>
           </div>
           <button

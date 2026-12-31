@@ -44,6 +44,8 @@ import {
   TokenStreamPulses,
 } from '../components/GlassPrimitives.tsx';
 import {ModelTag} from '../components/ModelTag.tsx';
+import {LaneBadge} from '../components/LaneFrame.tsx';
+import {getLaneFrameClass, getLaneVisualKind} from '../lib/laneVisuals.ts';
 
 interface TokensCostScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -1231,8 +1233,11 @@ export function TokensCostScreen({
                       return (
                         <tr
                           key={c.id}
+                          data-card-lane-kind={getLaneVisualKind(c.lane)}
+                          data-lane-frame={getLaneVisualKind(c.lane)}
                           className={[
-                            'hover:bg-indigo-500/6 transition-colors',
+                            'hover:bg-indigo-500/6 transition-colors lane-row',
+                            getLaneFrameClass(c.lane),
                             row.isOverBudget ? 'bg-amber-500/8' : '',
                           ].join(' ')}
                         >
@@ -1253,6 +1258,7 @@ export function TokensCostScreen({
                                 <span>{formatMissing(c.agent)}</span>
                                 <span aria-hidden="true">·</span>
                                 <ModelTag model={c.model} t={t} />
+                                <LaneBadge lane={c.lane} t={t} />
                               </div>
                             </button>
                           </td>

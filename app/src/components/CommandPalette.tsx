@@ -14,6 +14,8 @@ import {
 import type {TranslationDict} from '../i18n/translations.ts';
 import type {AgentDeckSnapshot, AgentSession, DeckCard} from '../types/snapshot.ts';
 import type {ScreenId} from './AppShell.tsx';
+import {LaneBadge} from './LaneFrame.tsx';
+import {getLaneVisualKind, type LaneVisualKind} from '../lib/laneVisuals.ts';
 
 export interface CommandPaletteItem {
   id: string;
@@ -21,6 +23,8 @@ export interface CommandPaletteItem {
   label: string;
   subtitle?: string;
   keywords: string;
+  lane?: string | null;
+  laneKind?: LaneVisualKind;
   run: () => void;
 }
 
@@ -99,7 +103,9 @@ export function CommandPalette({
           group: 'cards',
           label: card.title,
           subtitle: `${card.id} · ${card.project ?? '—'} · ${card.status}`,
-          keywords: `${card.id} ${card.title} ${card.project ?? ''} ${card.agent ?? ''} ${card.status}`.toLowerCase(),
+          keywords: `${card.id} ${card.title} ${card.project ?? ''} ${card.agent ?? ''} ${card.status} ${card.lane ?? ''}`.toLowerCase(),
+          lane: card.lane ?? null,
+          laneKind: getLaneVisualKind(card.lane),
           run: () => {
             onSelectCard(card);
             onClose();
@@ -274,8 +280,14 @@ export function CommandPalette({
                   type="button"
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={item.run}
+                  data-card-lane-kind={item.group === 'cards' ? item.laneKind : undefined}
+                  data-lane-frame={item.group === 'cards' ? item.laneKind : undefined}
+                  data-selected={isSelected ? 'true' : 'false'}
                   className={[
                     'w-full min-h-[44px] px-3 py-2 rounded-xl flex items-center justify-between gap-3 text-start transition',
+                    item.group === 'cards'
+                      ? `lane-frame lane-frame-${item.laneKind ?? 'unknown'} lane-search-item`
+                      : '',
                     isSelected
                       ? 'bg-indigo-600/18 dark:bg-indigo-400/22 text-indigo-950 dark:text-white'
                       : 'text-slate-800 dark:text-slate-200 hover:bg-indigo-500/10',
@@ -292,8 +304,11 @@ export function CommandPalette({
                       )}
                     </div>
                   </div>
-                  <span className="text-[10px] font-medium uppercase tracking-wide px-2 py-0.5 rounded-md bg-slate-500/10 text-slate-600 dark:text-slate-300 shrink-0">
-                    {groupLabel[item.group]}
+                  <span className="flex items-center gap-2 shrink-0">
+                    {item.group === 'cards' && <LaneBadge lane={item.lane} t={t} />}
+                    <span className="text-[10px] font-medium uppercase tracking-wide px-2 py-0.5 rounded-md bg-slate-500/10 text-slate-600 dark:text-slate-300 shrink-0">
+                      {groupLabel[item.group]}
+                    </span>
                   </span>
                 </button>
               );

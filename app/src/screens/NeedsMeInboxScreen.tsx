@@ -33,6 +33,8 @@ import {
 import {formatInteger} from '../lib/format.ts';
 import {getLaneDisplayLabel} from '../lib/queueCounts.ts';
 import {GlassCard, StatusCapsule} from '../components/GlassPrimitives.tsx';
+import {LaneBadge} from '../components/LaneFrame.tsx';
+import {getLaneFrameClass, getLaneVisualKind} from '../lib/laneVisuals.ts';
 
 interface NeedsMeInboxScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -368,11 +370,15 @@ export function NeedsMeInboxScreen({
                   : item.severity === 'warning'
                     ? t.inboxSevWarning
                     : t.inboxSevInfo;
+              const itemLane = item.lane ?? matchedCard?.lane ?? null;
+              const itemLaneKind = getLaneVisualKind(itemLane);
 
               return (
                 <GlassCard
                   key={item.id}
-                  className={`p-4 sm:p-5 flex flex-col gap-3 ${item.isSeen || item.isSnoozed ? 'opacity-80' : ''}`}
+                  data-card-lane-kind={itemLaneKind}
+                  data-lane-frame={itemLaneKind}
+                  className={`${getLaneFrameClass(itemLane)} p-4 sm:p-5 flex flex-col gap-3 ${item.isSeen || item.isSnoozed ? 'opacity-80' : ''}`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -387,11 +393,7 @@ export function NeedsMeInboxScreen({
                       <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
                         {formatInteger(item.ageMinutes, numLocale)} {t.minutesUnit}
                       </span>
-                      {item.lane && (
-                        <span className="text-[11px] leading-4 px-2 py-0.5 rounded-md bg-indigo-500/12 border border-[var(--glass-rim-subtle)] text-indigo-900 dark:text-indigo-200">
-                          {getLaneDisplayLabel(item.lane, t)}
-                        </span>
-                      )}
+                      <LaneBadge lane={itemLane} t={t} />
                       {item.reason && (
                         <span className="text-[11px] leading-4 px-2 py-0.5 rounded-md bg-red-500/10 border border-red-500/30 font-mono text-red-900 dark:text-red-200">
                           {t.failureReasonLabel}: {item.reason}

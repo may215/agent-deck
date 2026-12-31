@@ -57,6 +57,8 @@ import {
 } from '../components/GlassPrimitives.tsx';
 import {AgentCommMap} from '../components/AgentCommMap.tsx';
 import {ModelTag} from '../components/ModelTag.tsx';
+import {LaneBadge} from '../components/LaneFrame.tsx';
+import {getLaneFrameClass, getLaneVisualKind} from '../lib/laneVisuals.ts';
 
 interface OverviewScreenProps {
   snapshot: AgentDeckSnapshot;
@@ -299,7 +301,9 @@ export function OverviewScreen({
         interactive
         running={Boolean(runningCard) && !isStale && !animationsPaused}
         thinking={Boolean(runningCard) && !isStale && !animationsPaused}
-        className="col-span-4 lg:col-span-8 p-4 sm:p-5 flex flex-col gap-4"
+        data-card-lane-kind={runningCard ? getLaneVisualKind(runningCard.lane) : undefined}
+        data-lane-frame={runningCard ? getLaneVisualKind(runningCard.lane) : undefined}
+        className={`col-span-4 lg:col-span-8 p-4 sm:p-5 flex flex-col gap-4 ${runningCard ? getLaneFrameClass(runningCard.lane) : ''}`}
       >
         {runningCard ? (
           <>
@@ -322,11 +326,7 @@ export function OverviewScreen({
                     <span className="px-2 py-0.5 rounded-md bg-indigo-500/12 border border-[var(--glass-rim-subtle)] font-mono text-[11px] text-indigo-900 dark:text-indigo-200">
                       {getSourceToolLabel(runningCard.sourceTool, locale)}
                     </span>
-                    {runningCard.lane && (
-                      <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-[11px] text-cyan-950 dark:text-cyan-100">
-                        {getLaneDisplayLabel(runningCard.lane, t)}
-                      </span>
-                    )}
+                    <LaneBadge lane={runningCard.lane} t={t} />
                     {runningCard.hostId && (
                       <span className="px-2 py-0.5 rounded-md bg-slate-500/10 border border-[var(--surface-divider)] font-mono text-[11px] text-slate-700 dark:text-slate-200">
                         {getHostDisplayName(snapshot, runningCard.hostId)}

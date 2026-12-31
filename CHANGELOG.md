@@ -2,6 +2,14 @@
 
 All notable changes to Agent Deck. Format: Keep a Changelog; versions: Semantic Versioning.
 
+## [2.8.0] - 2026-12-31
+### Lane-colored card frames — see the lane at a glance
+- **Lane identity (`app/src/lib/laneVisuals.ts`, `app/src/components/LaneFrame.tsx`, new):** fixed palette per lane — main = blue (`#1d4ed8` light / `#60a5fa` dark), side = purple (`#7e22ce` light / `#c084fc` dark), unknown = neutral slate (`#475569` light / `#94a3b8` dark). Missing or non-main/side lanes stay explicitly neutral — never guessed.
+- **Frame + text tag everywhere:** `LaneBadge` renders a visible text tag (ראשי / צד / לא ידוע — Main / Side / Unknown) next to a 3px lane frame on every card across Queue Board columns (waiting, running, parked, done, failures), `CardDetailDrawer`, `ReportDetailDrawer`, Overview running card, `CommandPalette` search results, `TokensCostScreen` card list and Needs-Me inbox items (`data-card-lane-kind`, `data-lane-frame`, `data-lane-tag`). `LaneLegend` shows the color swatches + labels on the board (`data-lane-legend`).
+- **Accessibility:** lane tag text and frame colors pass WCAG AA contrast in light and dark themes; lane is never color-only; focus outline (`outline-offset: 2px`), running animation, parked surface and palette selection stay visible (parked desaturation filter disabled for framed cards).
+- **Tests:** `app/tests/laneFrame.test.ts` (lane mapping incl. unknown/custom neutral, palette CSS sync + WCAG contrast light/dark, board SSR all columns + failures HE/EN, legend, drawer/search/list/needs-me, source wiring). App 2.8.0.
+- Version bumped to `2.8.0`.
+
 ## [2.7.0] - 2026-12-31
 ### Card timeout watchdog — no silent stuck queue
 - **Bridge (`bridge/card-timeout.mjs`, new):** per-card timeout budget (`timeout_minutes`, clamped) and heartbeat fields (`started_at`, `heartbeat_at`, `last_progress_at`, `last_progress_kind`, `elapsed_ms`, `timeout_ms`, `stall_timeout_ms`, `attempt`, `max_attempts`). Progress is detected from token/context growth, session events and workspace file fingerprint; total budget wins over progress so a heartbeating session still times out at its limit. New config `timeoutWatchdog` `{enabled: true, stallTimeoutMs: 600000}` with env overrides `AGENT_DECK_BRIDGE_TIMEOUT_WATCHDOG` and `AGENT_DECK_BRIDGE_STALL_TIMEOUT_MS`.

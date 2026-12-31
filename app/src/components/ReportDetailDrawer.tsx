@@ -18,6 +18,8 @@ import type {Locale, TranslationDict} from '../i18n/translations.ts';
 import type {AgentDeckSnapshot, DeckCard} from '../types/snapshot.ts';
 import {formatInteger, formatMissing, formatUsd} from '../lib/format.ts';
 import {formatReportTime, type ReportAuditRecord} from '../lib/reportsAudit.ts';
+import {LaneBadge} from './LaneFrame.tsx';
+import {getLaneFrameClass, getLaneVisualKind} from '../lib/laneVisuals.ts';
 import {StatusCapsule, type CapsuleTone} from './GlassPrimitives.tsx';
 
 interface ReportDetailDrawerProps {
@@ -177,7 +179,12 @@ export function ReportDetailDrawer({
 
       <aside
         ref={drawerRef}
-        className="liquid-glass-drawer relative z-10 m-3 sm:m-4 w-full max-w-2xl rounded-2xl p-6 flex flex-col gap-5 overflow-y-auto max-h-[calc(100vh-32px)]"
+        data-card-lane-kind={getLaneVisualKind(card.lane)}
+        data-lane-frame={getLaneVisualKind(card.lane)}
+        className={[
+          'liquid-glass-drawer relative z-10 m-3 sm:m-4 w-full max-w-2xl rounded-2xl p-6 flex flex-col gap-5 overflow-y-auto max-h-[calc(100vh-32px)]',
+          getLaneFrameClass(card.lane),
+        ].join(' ')}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
@@ -201,6 +208,7 @@ export function ReportDetailDrawer({
 
             <div className="flex flex-wrap items-center gap-2">
               <StatusCapsule tone={capsuleMeta.tone} label={capsuleMeta.label} stale={stale} />
+              <LaneBadge lane={card.lane} t={t} />
               <span className="text-xs leading-4 text-slate-600 dark:text-slate-300">
                 {formatMissing(card.project)} · {formatMissing(card.agent)} ·{' '}
                 <span className="font-mono">{formatMissing(card.model)}</span>
