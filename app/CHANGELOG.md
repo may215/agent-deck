@@ -2,6 +2,13 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [2.9.0] - 2026-12-31 (Worker Patterns: Worktrees, Receipts, Overlaps, Watchdog, Compact Summary)
+### Added
+- **Compact card summary panel** (`src/components/CardSummary.tsx`, new) in `CardDetailDrawer`: shows the compact summary line, git truth (branch/head, commits, uncommitted files), verification receipts (kind, command, ok/fail, exit code, passed/total), file-overlap warnings (path + sibling lane/card) and warn-only watchdog warnings (stall, repeated identical failures, high turns), plus isolated worktree info — HE/EN with exact parity, accessible labels and `data-card-summary`/`data-summary-*` hooks. Legacy cards without a summary render unchanged.
+- **Types & adapter:** `CardSummary`, `VerificationReceipt`, `SummaryGitTruth`, `SummaryOverlapWarning`, `WatchdogWarning`, `SummaryWorktree` and additive `DeckCard` fields; `mapCardSummary` and normalized receipt/overlap/watchdog mappers drop malformed entries, never invent values and clear demo data on live snapshots.
+- **Regression tests:** `tests/cardSummary.test.ts` (adapter null-safety, HE/EN SSR panel + drawer, legacy unchanged, version 2.9.0). Collector 1.5.0 maps structured summary/receipts and uses receipts (not agent prose) for verified-done.
+- Version bumped to `2.9.0`.
+
 ## [2.8.0] - 2026-12-31 (Lane-Colored Card Frames)
 ### Added
 - **Lane frame + tag:** every card gets a consistent lane-colored frame and visible text tag — main = blue "ראשי"/"Main", side = purple "צד"/"Side", missing/unknown lane = neutral slate "לא ידוע"/"Unknown" (never guessed). Rendered across board columns (waiting, running, parked, done, failures), card/report drawers, Overview running card, Command Palette search, Tokens list and Needs-Me inbox (`LaneFrame.tsx`, `laneVisuals.ts`; `data-card-lane-kind`, `data-lane-frame`, `data-lane-tag`).

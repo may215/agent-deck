@@ -3,7 +3,7 @@
 # Agent Deck
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-4f46e5.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.0-6366f1.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.9.0-6366f1.svg)](CHANGELOG.md)
 [![Tests](https://img.shields.io/badge/tests-everything%20covered-22c55e.svg)](docs/testing.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg?logo=node.js&logoColor=white)](docs/install.md)
 [![OpenCode](https://img.shields.io/badge/adapter-OpenCode-312e81.svg)](docs/adapters.md)
@@ -75,6 +75,7 @@ Coding agents work blind spots into your day: a queue sits empty for hours, a st
 - **Immediate progress events (no sampling lag)** — the bridge appends an event the moment a card starts, finishes, fails, gets stuck, the queue empties, STOP is set or the bridge disconnects, plus a fresh heartbeat. The collector pushes new events over SSE (`event: progress` with ids, followed by a refreshed snapshot) and a stream heartbeat; the deck updates live, shows the localized Progress Events log with heartbeat alive/age, and falls back to polling only if the stream drops. Reconnect uses `Last-Event-ID`/`since` so missed events replay without duplicates, and `/api/events?since=<seq>` serves the event log for replay.
 - **Queue board** — waiting / running / parked (needs decision) / done, cards glide between columns, filters and search, card detail drawer with budgets, stop condition, report and verification evidence. Two-lane queues (main + side) with per-lane and global STOP state.
 - **Exclusive card claim & history (Delta 23)** — one agent holds a card at a time via an atomic lease in the bridge (`card-claims.json`), with holder (agent/lane/pid/session), lease renewal and an expiry watcher; a second claimant is denied and shown as a listener. Every claim, denial, release, expiry and card lifecycle event is appended with timestamps to `card-history.jsonl`. The collector reads both artifacts safely (fixed basenames, 2 MiB cap, symlink-safe, redacted, token hashes never exposed) and the deck shows a Claim Monitor strip, holder/lease/listener badges on queue cards, and a full timestamped Card Claim & History panel in the card drawer (HE/EN, accessible).
+- **Worker isolation & verification receipts (v2.9.0)** — opt-in git worktree per running card with safe creation/cleanup (dirty worktrees are never overwritten) and read-only merge-conflict checks before manual merge; automatic test/lint/build verification receipts parsed from real tool output and exit codes so verified-done never trusts agent prose; advisory file-overlap warnings between parallel lanes/worktrees on the same repo; warn-only watchdog thresholds (stall, repeated identical failures, high turns) configurable and never aborting; and a compact per-card summary (git commits/uncommitted files, verification receipts, overlap warnings, watchdog warnings) in the card drawer (HE/EN). Inspired by the MIT-licensed `sdairs/agy-opencode-workers` project; implemented from scratch in Node.js.
 - **Sessions & subagents** — tree, execution waterfall, context %, last tool call, per-agent provider + model and tokens. Working across many models? See the full distribution: sessions, tokens and cost per model, model switches in history.
 - **Needs-me inbox** — permission prompts, questions, errors, stuck cards and quota warnings in one place, oldest first, with snooze, mark-seen and copy.
 - **Stuck & loop detection** — empty queue, STOP deadlock, no-progress cards, repeated tool loops, context near full.
@@ -139,6 +140,14 @@ The collector (v1.3.0+) exposes `GET /api/stream` for SSE (snapshot changes + im
 
 The bridge claims each card exclusively before running it (`bridge/card-claims.mjs`): `card-claims.json` holds the current holder, lease timestamps, renewal count and listeners; `card-history.jsonl` is append-only timestamped history (`claim_acquired`, `claim_denied`, `claim_released`, `claim_expired`, `started`, `done`, `failed`, `parked`, `retrying`, `requeued`, `rejected`, `waiting`, `stopped`). Tokens are stored only as SHA-256 hashes. The collector exposes `claim`/`history` per card plus top-level `cardClaims`/`cardHistory`; the deck renders holder, lease and listener badges on the queue board, a Claim Monitor strip, and the Card claim & history panel in the card drawer. See [bridge/README.md](bridge/README.md), [collector/README.md](collector/README.md) and [docs/data-contract.md](docs/data-contract.md).
 
+### Worker isolation, receipts & watchdogs
+
+- **Worktrees:** `bridge/git-worktree.mjs` (opt-in `worktreeIsolation` or per-card `worktree: true`) creates isolated worktrees on `agent-deck/<card>` branches, never overwrites dirty worktrees, cleans only clean ones safely, and checks merge conflicts read-only before manual merge: `node bridge/git-worktree.mjs check-conflicts --repo <repo> [--branches a,b]`.
+- **Verification receipts:** test/lint/build tool output and exit codes are parsed into structured receipts (`summary.verification`); `verified_done` is true only from passing receipts, never agent prose.
+- **Overlap warnings:** `active-work.json` + per-report `overlap_warnings` warn when parallel cards/lanes in the same repo edit the same files, without blocking.
+- **Warn-only watchdog:** configurable `stallWarnMs`, `loopWarnCount`, `turnWarn` warnings (`watchdog_warnings`) never abort a session (the separate timeout budget remains explicit).
+- **Compact summary:** every card report carries `summary` (git truth, verification, overlaps, watchdog, worktree, compact line); the collector maps it and the deck renders the summarized evidence in the card drawer.
+
 ## Privacy & security
 
 Local-first. The collector binds localhost/Tailscale only, reads agent data read-only (SQLite `query_only`), redacts secret patterns, and never sends telemetry. Card and report text stays on your machine. See [SECURITY.md](SECURITY.md).
@@ -161,6 +170,10 @@ Real collector wiring → Claude Code adapter → Codex adapter → multi-tool o
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+### Inspiration
+
+The v2.9.0 worker patterns (worktree isolation, verification receipts, file-overlap warnings, warn-only watchdogs and compact per-card summaries) are inspired by [sdairs/agy-opencode-workers](https://github.com/sdairs/agy-opencode-workers) (MIT). Only the patterns were studied; the Agent Deck implementation is original Node.js code written from scratch for this repository's queue/report architecture, with no code copied.
 
 ---
 

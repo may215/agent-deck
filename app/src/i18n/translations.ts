@@ -187,6 +187,27 @@ export interface TranslationDict {
   reportTextLabel: string;
   reportClaimed: string;
   reportVerified: string;
+  cardSummaryTitle: string;
+  cardSummaryCompact: string;
+  cardSummaryGit: string;
+  cardSummaryCommits: string;
+  cardSummaryUncommitted: string;
+  cardSummaryNoCommits: string;
+  cardSummaryNoUncommitted: string;
+  cardSummaryVerification: string;
+  cardSummaryVerified: string;
+  cardSummaryFailed: string;
+  cardSummaryUnverified: string;
+  cardSummaryOverlaps: string;
+  cardSummaryNoOverlaps: string;
+  cardSummaryWatchdog: string;
+  cardSummaryNoWatchdog: string;
+  cardSummaryOverlapWith: string;
+  cardSummaryReceiptExit: string;
+  cardSummaryWorktree: string;
+  watchdogStall: string;
+  watchdogRepeatedFailure: string;
+  watchdogHighTurns: string;
   copyCardId: string;
   copySessionId: string;
   copyReport: string;
@@ -962,6 +983,27 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     reportTextLabel: 'טקסט דוח',
     reportClaimed: 'דיווח הסוכן',
     reportVerified: 'סטטוס אימות',
+    cardSummaryTitle: 'תקציר כרטיס מאומת',
+    cardSummaryCompact: 'שורת תקציר',
+    cardSummaryGit: 'אמת גיט',
+    cardSummaryCommits: 'קומיטים',
+    cardSummaryUncommitted: 'קבצים לא-מקומיטים',
+    cardSummaryNoCommits: 'אין קומיטים חדשים',
+    cardSummaryNoUncommitted: 'אין קבצים לא-מקומיטים',
+    cardSummaryVerification: 'קבלות אימות',
+    cardSummaryVerified: 'מאומת',
+    cardSummaryFailed: 'נכשל',
+    cardSummaryUnverified: 'לא מאומת',
+    cardSummaryOverlaps: 'אזהרות חפיפת קבצים',
+    cardSummaryNoOverlaps: 'אין חפיפות',
+    cardSummaryWatchdog: 'אזהרות watchdog (בלי עצירה)',
+    cardSummaryNoWatchdog: 'אין אזהרות watchdog',
+    cardSummaryOverlapWith: 'חופף עם',
+    cardSummaryReceiptExit: 'קוד יציאה',
+    cardSummaryWorktree: 'worktree מבודד',
+    watchdogStall: 'תקיעה בלי אירועים',
+    watchdogRepeatedFailure: 'כשלים זהים חוזרים',
+    watchdogHighTurns: 'מספר תורות גבוה',
     copyCardId: 'העתק מזהה כרטיס',
     copySessionId: 'העתק מזהה סשן',
     copyReport: 'העתק דוח',
@@ -1734,6 +1776,27 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     reportTextLabel: 'Report text',
     reportClaimed: 'Claimed summary',
     reportVerified: 'Verification status',
+    cardSummaryTitle: 'Verified card summary',
+    cardSummaryCompact: 'Compact summary',
+    cardSummaryGit: 'Git truth',
+    cardSummaryCommits: 'Commits',
+    cardSummaryUncommitted: 'Uncommitted files',
+    cardSummaryNoCommits: 'No new commits',
+    cardSummaryNoUncommitted: 'No uncommitted files',
+    cardSummaryVerification: 'Verification receipts',
+    cardSummaryVerified: 'Verified',
+    cardSummaryFailed: 'Failed',
+    cardSummaryUnverified: 'Unverified',
+    cardSummaryOverlaps: 'File overlap warnings',
+    cardSummaryNoOverlaps: 'No overlaps',
+    cardSummaryWatchdog: 'Watchdog warnings (warn-only)',
+    cardSummaryNoWatchdog: 'No watchdog warnings',
+    cardSummaryOverlapWith: 'Overlaps with',
+    cardSummaryReceiptExit: 'Exit code',
+    cardSummaryWorktree: 'Isolated worktree',
+    watchdogStall: 'Stall without events',
+    watchdogRepeatedFailure: 'Repeated identical failures',
+    watchdogHighTurns: 'High turn count',
     copyCardId: 'Copy card ID',
     copySessionId: 'Copy session ID',
     copyReport: 'Copy report',

@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.8.0';
+export const APP_VERSION = '2.9.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -13,6 +13,15 @@ export interface VersionReleaseNote {
 }
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
+  {
+    version: '2.9.0',
+    stage: 7,
+    date: '2026-12-31',
+    summaryEn:
+      'Worker patterns release (`v2.9.0`): opt-in git worktree isolation per running card with safe creation/cleanup and read-only merge-conflict checks before manual merge; automatic verification receipts parsed from real tool output/exit codes (verified-done never trusts agent prose); file-overlap warnings between parallel lanes/worktrees on the same repo; warn-only watchdog thresholds (stall, repeated identical failures, high turns) that never abort; and a compact per-card summary (git commits/uncommitted files, verification receipts, overlap warnings, watchdog warnings) shown in the card drawer in HE/EN.',
+    summaryHe:
+      'גרסת דפוסי עובדים (`v2.9.0`): בידוד git worktree נבחר לכל כרטיס רץ עם יצירה/ניקוי בטוחים ובדיקת קונפליקטים בקריאה בלבד לפני merge ידני; קבלות אימות אוטומטיות מחילוץ פלט וקודי יציאה אמיתיים (verified-done לא סומך על טענת הסוכן); אזהרות חפיפת קבצים בין מסלולים/worktrees במקביל על אותו ריפו; ספי watchdog לאזהרה בלבד (תקיעה, כשלים זהים חוזרים, תורות גבוהים) בלי abort; ותקציר קומפקטי לכל כרטיס (קומיטים/קבצים לא-מקומיטים, קבלות אימות, אזהרות חפיפה ו-watchdog) במגירת הכרטיס בעברית/אנגלית.',
+  },
   {
     version: '2.8.0',
     stage: 7,

@@ -107,9 +107,9 @@ test('overview renders a lesson and prevention status for every failure in HE an
 });
 
 test('version and changelog document the lessons release', () => {
-  assert.equal(APP_VERSION, '2.8.0');
+  assert.equal(APP_VERSION, '2.9.0');
   const pkg = JSON.parse(read('app/package.json'));
-  assert.equal(pkg.version, '2.8.0');
+  assert.equal(pkg.version, '2.9.0');
   const changelog = read('CHANGELOG.md');
   assert.ok(changelog.includes('## [2.2.0] - 2026-12-30'));
   for (const needle of ['Token budget', 'Collector 502', 'Needs-me classification', 'Language reset', 'Cards cut off']) {

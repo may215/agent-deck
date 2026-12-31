@@ -10,6 +10,7 @@ import type {
   CardFailure,
   CardHistoryEvent,
   CardHistoryEventType,
+  CardSummary,
   CardVerification,
   DailyTotal,
   DeckAlert,
@@ -30,7 +31,13 @@ import type {
   ReplayTraceEvent,
   SankeyEdgeRecord,
   StoredSnapshotEntry,
+  SummaryChangedFile,
+  SummaryGitCommit,
+  SummaryOverlapWarning,
+  SummaryVerification,
   TokenBreakdown,
+  VerificationReceipt,
+  WatchdogWarning,
 } from '../types/snapshot.ts';
 import {DEFAULT_LANE_IDS, PROGRESS_EVENT_TYPES, isSafeLaneId} from '../types/snapshot.ts';
 import {getModelSwitchState} from './modelBreakdown.ts';
@@ -382,12 +389,211 @@ export function mapCardHistory(value: unknown): CardHistoryEvent[] {
   return out.slice(-100);
 }
 
+function mapVerificationReceipt(value: unknown): VerificationReceipt | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const command = stringOrNull(raw.command);
+  if (!command) return null;
+  const kindRaw = stringOrNull(raw.kind);
+  const kind: VerificationReceipt['kind'] = ['test', 'lint', 'typecheck', 'build', 'check'].includes(String(kindRaw))
+    ? (kindRaw as VerificationReceipt['kind'])
+    : 'check';
+  const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
+  const exitRaw = raw.exitCode ?? raw.exit_code;
+  return {
+    kind,
+    command,
+    ok: raw.ok === true,
+    exitCode: typeof exitRaw === 'number' && Number.isFinite(exitRaw) ? exitRaw : null,
+    passed: count(raw.passed),
+    failed: count(raw.failed),
+    total: count(raw.total),
+  };
+}
+
+function mapVerificationReceipts(value: unknown): VerificationReceipt[] | null {
+  if (!Array.isArray(value)) return null;
+  const list = value.map(mapVerificationReceipt).filter((r): r is VerificationReceipt => Boolean(r));
+  return list.length > 0 ? list : null;
+}
+
+function mapOverlapWarning(value: unknown): SummaryOverlapWarning | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const path = stringOrNull(raw.path);
+  const withCard = stringOrNull(raw.withCard ?? raw.with_card);
+  if (!path || !withCard) return null;
+  return {
+    path,
+    withCard,
+    withLane: stringOrNull(raw.withLane ?? raw.with_lane),
+    withWorkdir: stringOrNull(raw.withWorkdir ?? raw.with_workdir),
+    withBranch: stringOrNull(raw.withBranch ?? raw.with_branch),
+  };
+}
+
+function mapOverlapWarnings(value: unknown): SummaryOverlapWarning[] | null {
+  if (!Array.isArray(value)) return null;
+  const list = value.map(mapOverlapWarning).filter((w): w is SummaryOverlapWarning => Boolean(w));
+  return list.length > 0 ? list : null;
+}
+
+function mapWatchdogWarning(value: unknown): WatchdogWarning | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const code = stringOrNull(raw.code);
+  if (!code) return null;
+  const out: WatchdogWarning = {
+    code,
+    message: stringOrNull(raw.message) ?? '',
+    at: stringOrNull(raw.at),
+  };
+  for (const [key, rawKey] of [
+    ['observed', 'observed'],
+    ['threshold', 'threshold'],
+    ['observedMs', 'observedMs'],
+    ['thresholdMs', 'thresholdMs'],
+  ] as const) {
+    const candidate = raw[rawKey] ?? (key === 'observedMs' ? raw.observed_ms : key === 'thresholdMs' ? raw.threshold_ms : undefined);
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) out[key] = candidate;
+  }
+  const signature = stringOrNull(raw.signature);
+  if (signature) out.signature = signature;
+  return out;
+}
+
+function mapWatchdogWarnings(value: unknown): WatchdogWarning[] | null {
+  if (!Array.isArray(value)) return null;
+  const list = value.map(mapWatchdogWarning).filter((w): w is WatchdogWarning => Boolean(w));
+  return list.length > 0 ? list : null;
+}
+
+export function mapCardSummary(value: unknown): CardSummary | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const gitRaw = raw.git && typeof raw.git === 'object' && !Array.isArray(raw.git)
+    ? (raw.git as Record<string, unknown>)
+    : {};
+  const int = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+  const commits = (Array.isArray(gitRaw.commits) ? gitRaw.commits : [])
+    .map((c) => {
+      if (!c || typeof c !== 'object') return null;
+      const entry = c as Record<string, unknown>;
+      const sha = stringOrNull(entry.sha);
+      if (!sha) return null;
+      return {sha, subject: stringOrNull(entry.subject) ?? ''};
+    })
+    .filter((c): c is SummaryGitCommit => Boolean(c));
+  const uncommitted = (Array.isArray(gitRaw.uncommitted) ? gitRaw.uncommitted : [])
+    .map((line) => stringOrNull(line))
+    .filter((line): line is string => Boolean(line));
+  const changedRaw = gitRaw.changedFiles ?? gitRaw.changed_files;
+  const changedFiles = (Array.isArray(changedRaw) ? changedRaw : [])
+    .map((f) => {
+      if (!f || typeof f !== 'object') return null;
+      const entry = f as Record<string, unknown>;
+      const path = stringOrNull(entry.path);
+      if (!path) return null;
+      return {
+        path,
+        status: stringOrNull(entry.status) ?? 'modified',
+        additions: int(entry.additions),
+        deletions: int(entry.deletions),
+      };
+    })
+    .filter((f): f is SummaryChangedFile => Boolean(f));
+  const verificationRaw = raw.verification && typeof raw.verification === 'object' && !Array.isArray(raw.verification)
+    ? (raw.verification as Record<string, unknown>)
+    : {};
+  const receipts = mapVerificationReceipts(verificationRaw.receipts) ?? [];
+  const statusRaw = stringOrNull(verificationRaw.status);
+  const verificationStatus: SummaryVerification['status'] =
+    statusRaw === 'verified' || statusRaw === 'failed' || statusRaw === 'unverified'
+      ? statusRaw
+      : 'unverified';
+  const numberOrNull = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
+  const overlapRaw = raw.overlaps;
+  const overlaps = mapOverlapWarnings(overlapRaw) ?? [];
+  const watchdogRaw = raw.watchdog && typeof raw.watchdog === 'object' && !Array.isArray(raw.watchdog)
+    ? (raw.watchdog as Record<string, unknown>)
+    : {};
+  const warningList = mapWatchdogWarnings(watchdogRaw.warnings) ?? [];
+  const worktreeRaw = raw.worktree && typeof raw.worktree === 'object' && !Array.isArray(raw.worktree)
+    ? (raw.worktree as Record<string, unknown>)
+    : null;
+  const cleanupRaw = worktreeRaw?.cleanup && typeof worktreeRaw.cleanup === 'object'
+    ? (worktreeRaw.cleanup as Record<string, unknown>)
+    : null;
+  const compact = stringOrNull(raw.compact) ?? '';
+  if (!compact && commits.length === 0 && receipts.length === 0 && overlaps.length === 0 && warningList.length === 0) {
+    // Keep explicit structured summaries even when empty, but never crash on junk.
+    if (typeof raw.version !== 'number' && !raw.verification) return null;
+  }
+  return {
+    version: numberOrNull(raw.version) ?? 1,
+    cardId: stringOrNull(raw.cardId ?? raw.card_id),
+    state: stringOrNull(raw.state),
+    compact,
+    git: {
+      available: gitRaw.available === true,
+      repoRoot: stringOrNull(gitRaw.repoRoot ?? gitRaw.repo_root),
+      branch: stringOrNull(gitRaw.branch),
+      head: stringOrNull(gitRaw.head),
+      base: stringOrNull(gitRaw.base),
+      commits,
+      uncommitted,
+      uncommittedCount: numberOrNull(gitRaw.uncommittedCount ?? gitRaw.uncommitted_count) ?? uncommitted.length,
+      changedFiles,
+      additions: int(gitRaw.additions),
+      deletions: int(gitRaw.deletions),
+    },
+    verification: {
+      status: verificationStatus,
+      ok: verificationRaw.ok === true,
+      verified: verificationRaw.verified === true,
+      receiptsCount: numberOrNull(verificationRaw.receiptsCount ?? verificationRaw.receipts_count) ?? receipts.length,
+      passedReceipts: numberOrNull(verificationRaw.passedReceipts ?? verificationRaw.passed_receipts) ?? 0,
+      failedReceipts: numberOrNull(verificationRaw.failedReceipts ?? verificationRaw.failed_receipts) ?? 0,
+      passed: numberOrNull(verificationRaw.passed),
+      failed: numberOrNull(verificationRaw.failed),
+      total: numberOrNull(verificationRaw.total),
+      evidence: stringOrNull(verificationRaw.evidence),
+      receipts,
+    },
+    overlaps,
+    watchdog: {warnings: warningList},
+    worktree: worktreeRaw
+      ? {
+          path: stringOrNull(worktreeRaw.path),
+          branch: stringOrNull(worktreeRaw.branch),
+          baseSha: stringOrNull(worktreeRaw.baseSha ?? worktreeRaw.base_sha),
+          created: worktreeRaw.created === true,
+          cleanup: cleanupRaw
+            ? {
+                ok: cleanupRaw.ok === true,
+                removed: cleanupRaw.removed === true,
+                reason: stringOrNull(cleanupRaw.reason),
+              }
+            : null,
+        }
+      : null,
+    verifiedDone: raw.verifiedDone === true || raw.verified_done === true,
+  };
+}
+
 function mapCard(raw: Record<string, unknown>): DeckCard {
   const tokens = mapTokens(raw.tokens);
   const status = (['waiting', 'running', 'parked', 'done'].includes(String(raw.status))
     ? raw.status
     : 'waiting') as DeckCard['status'];
   const hostId = typeof raw.hostId === 'string' && raw.hostId ? raw.hostId : undefined;
+  const summary = mapCardSummary(raw.summary);
+  const summaryReceipts = summary?.verification.receipts ?? [];
+  const receipts = mapVerificationReceipts(raw.verificationReceipts) ?? (summaryReceipts.length > 0 ? summaryReceipts : null);
+  const overlaps = mapOverlapWarnings(raw.overlapWarnings) ?? (summary?.overlaps.length ? summary.overlaps : null);
+  const warnings = mapWatchdogWarnings(raw.watchdogWarnings) ?? (summary?.watchdog.warnings.length ? summary.watchdog.warnings : null);
+  const workdir = stringOrNull(raw.workdir);
+  const worktree = summary?.worktree ?? null;
   return {
     id: String(raw.id ?? 'card'),
     title: String(raw.title ?? raw.id ?? 'Untitled card'),
@@ -419,6 +625,12 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
     claim: mapCardClaim(raw.claim),
     history: mapCardHistory(raw.history),
     ...mapCardRuntime(raw),
+    ...(summary ? {summary, summaryCompact: summary.compact || null} : {}),
+    ...(receipts ? {verificationReceipts: receipts} : {}),
+    ...(overlaps ? {overlapWarnings: overlaps} : {}),
+    ...(warnings ? {watchdogWarnings: warnings} : {}),
+    ...(workdir ? {workdir} : {}),
+    ...(worktree ? {worktree} : {}),
   };
 }
 

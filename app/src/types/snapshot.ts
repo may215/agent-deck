@@ -127,6 +127,98 @@ export interface CardVerification {
   testsTotal: number | null;
 }
 
+export type VerificationReceiptKind = 'test' | 'lint' | 'typecheck' | 'build' | 'check';
+
+export interface VerificationReceipt {
+  kind: VerificationReceiptKind;
+  command: string;
+  ok: boolean;
+  exitCode: number | null;
+  passed: number | null;
+  failed: number | null;
+  total: number | null;
+}
+
+export interface SummaryGitCommit {
+  sha: string;
+  subject: string;
+}
+
+export interface SummaryChangedFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface SummaryGitTruth {
+  available: boolean;
+  repoRoot: string | null;
+  branch: string | null;
+  head: string | null;
+  base: string | null;
+  commits: SummaryGitCommit[];
+  uncommitted: string[];
+  uncommittedCount: number;
+  changedFiles: SummaryChangedFile[];
+  additions: number;
+  deletions: number;
+}
+
+export interface SummaryOverlapWarning {
+  path: string;
+  withCard: string;
+  withLane: string | null;
+  withWorkdir: string | null;
+  withBranch: string | null;
+}
+
+export interface WatchdogWarning {
+  code: string;
+  message: string;
+  at: string | null;
+  observed?: number;
+  threshold?: number;
+  observedMs?: number;
+  thresholdMs?: number;
+  signature?: string;
+}
+
+export interface SummaryVerification {
+  status: 'verified' | 'failed' | 'unverified';
+  ok: boolean;
+  verified: boolean;
+  receiptsCount: number;
+  passedReceipts: number;
+  failedReceipts: number;
+  passed: number | null;
+  failed: number | null;
+  total: number | null;
+  evidence: string | null;
+  receipts: VerificationReceipt[];
+}
+
+export interface SummaryWorktree {
+  path: string | null;
+  branch: string | null;
+  baseSha: string | null;
+  created: boolean;
+  cleanup: {ok: boolean; removed: boolean; reason: string | null} | null;
+}
+
+export interface CardSummary {
+  version: number;
+  cardId: string | null;
+  state: string | null;
+  compact: string;
+  git: SummaryGitTruth;
+  verification: SummaryVerification;
+  overlaps: SummaryOverlapWarning[];
+  watchdog: {warnings: WatchdogWarning[]};
+  worktree: SummaryWorktree | null;
+  verifiedDone: boolean;
+}
+
 export type CardClaimState = 'active' | 'expired';
 
 export interface CardClaimHolder {
@@ -257,6 +349,14 @@ export interface DeckCard {
   needsMeReason?: string | null;
   needsMeClassification?: FailureClassification | null;
   changedSincePrevious?: string | null;
+  // Additive compact summary: git truth, verification receipts, overlaps, watchdog.
+  summary?: CardSummary | null;
+  summaryCompact?: string | null;
+  verificationReceipts?: VerificationReceipt[];
+  overlapWarnings?: SummaryOverlapWarning[];
+  watchdogWarnings?: WatchdogWarning[];
+  workdir?: string | null;
+  worktree?: SummaryWorktree | null;
 }
 
 export type SessionStatus = 'busy' | 'idle' | 'error';

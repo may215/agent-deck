@@ -15,7 +15,7 @@ import {
 export { redact, normalizeRemoteHosts };
 
 export const CONTRACT_VERSION = '1.0.0';
-export const COLLECTOR_VERSION = '1.4.0';
+export const COLLECTOR_VERSION = '1.5.0';
 
 // Bridge progress artifacts read by the collector (fixed safe basenames in
 // queueDir/bridge dir). Same shape/limits as bridge/progress-events.mjs.
@@ -1379,7 +1379,13 @@ function normalizeCard(card, lane, laneNames) {
   const resolvedLane = rawLane !== undefined && rawLane !== null && rawLane !== ''
     ? laneOrNull(rawLane, laneNames)
     : lane;
-  return {
+  const summary = sanitizeCardSummary(card.summary);
+  const receiptsRaw = card.verificationReceipts ?? card.verification_receipts
+    ?? summary?.verification?.receipts;
+  const receiptList = (Array.isArray(receiptsRaw) ? receiptsRaw : []).map(sanitizeReceipt).filter(Boolean);
+  const warningsRaw = card.watchdogWarnings ?? card.watchdog_warnings ?? summary?.watchdog?.warnings;
+  const overlapsRaw = card.overlapWarnings ?? card.overlap_warnings ?? summary?.overlaps;
+  const next = {
     ...card,
     lane: resolvedLane,
     title: redact(String(card.title ?? card.id ?? 'Untitled card')),
@@ -1394,6 +1400,19 @@ function normalizeCard(card, lane, laneNames) {
         : null
     ),
   };
+  if (summary) {
+    next.summary = summary;
+    next.summaryCompact = summary.compact || null;
+  }
+  if (receiptList.length > 0) next.verificationReceipts = receiptList;
+  if (Array.isArray(warningsRaw)) {
+    next.watchdogWarnings = warningsRaw.map(sanitizeWatchdogWarning).filter(Boolean).slice(0, 20);
+  }
+  if (Array.isArray(overlapsRaw)) {
+    next.overlapWarnings = overlapsRaw.map(sanitizeOverlapWarning).filter(Boolean).slice(0, 100);
+  }
+  if (typeof card.workdir === 'string' && card.workdir.trim()) next.workdir = redact(card.workdir);
+  return next;
 }
 
 function summarizeOutbox(raw) {
@@ -1536,6 +1555,25 @@ export function applyCardRuntimeMeta(cards, { currentOutbox = null, state = null
           ? shortTriageText(live.timeout.reason, 40)
           : null);
       if (timeoutReason) next.timeoutReason = timeoutReason;
+      const liveSummary = sanitizeCardSummary(live.summary);
+      if (liveSummary) {
+        next.summary = liveSummary;
+        next.summaryCompact = liveSummary.compact || null;
+        if (liveSummary.verification.receipts.length > 0) {
+          next.verificationReceipts = liveSummary.verification.receipts;
+        }
+        if (liveSummary.overlaps.length > 0) next.overlapWarnings = liveSummary.overlaps;
+        if (liveSummary.watchdog.warnings.length > 0) {
+          next.watchdogWarnings = liveSummary.watchdog.warnings;
+        }
+      }
+      if (Array.isArray(live.overlap_warnings) && live.overlap_warnings.length > 0) {
+        next.overlapWarnings = live.overlap_warnings.map(sanitizeOverlapWarning).filter(Boolean);
+      }
+      if (Array.isArray(live.watchdog_warnings) && live.watchdog_warnings.length > 0) {
+        next.watchdogWarnings = live.watchdog_warnings.map(sanitizeWatchdogWarning).filter(Boolean);
+      }
+      if (typeof live.workdir === 'string' && live.workdir.trim()) next.workdir = redact(live.workdir);
     }
     if (retry) {
       if (next.attempt === null || next.attempt === undefined) {
@@ -1714,12 +1752,218 @@ function hasVerificationContradiction(verification) {
   );
 }
 
+function summaryText(value, max = 200) {
+  if (typeof value !== 'string') return null;
+  const clean = redact(value).replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  if (clean.length <= max) return clean;
+  return clean.slice(0, Math.max(0, max - 3)) + '...';
+}
+
+function summaryInt(value, max = 1_000_000_000) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return Math.min(Math.floor(value), max);
+}
+
+function sanitizeReceipt(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const command = summaryText(raw.command, 160);
+  if (!command) return null;
+  const kind = ['test', 'lint', 'typecheck', 'build', 'check'].includes(raw.kind) ? raw.kind : 'check';
+  return {
+    kind,
+    command,
+    ok: raw.ok === true,
+    exitCode: typeof raw.exit_code === 'number' && Number.isFinite(raw.exit_code) ? raw.exit_code : null,
+    passed: summaryInt(raw.passed),
+    failed: summaryInt(raw.failed),
+    total: summaryInt(raw.total),
+  };
+}
+
+function sanitizeOverlapWarning(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const path = summaryText(raw.path, 300);
+  const withCard = summaryText(raw.with_card ?? raw.withCard, 80);
+  if (!path || !withCard) return null;
+  return {
+    path,
+    withCard,
+    withLane: summaryText(raw.with_lane ?? raw.withLane, 40),
+    withWorkdir: summaryText(raw.with_workdir ?? raw.withWorkdir, 300),
+    withBranch: summaryText(raw.with_branch ?? raw.withBranch, 120),
+  };
+}
+
+function sanitizeWatchdogWarning(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const code = summaryText(raw.code, 40);
+  if (!code) return null;
+  const out = {
+    code,
+    message: summaryText(raw.message, 240) || '',
+    at: summaryText(raw.at, 40),
+  };
+  for (const key of ['observed', 'threshold', 'observed_ms', 'threshold_ms']) {
+    const n = summaryInt(raw[key]);
+    if (n !== null) out[key] = n;
+  }
+  const signature = summaryText(raw.signature, 200);
+  if (signature) out.signature = signature;
+  return out;
+}
+
+export function sanitizeCardSummary(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const gitRaw = raw.git && typeof raw.git === 'object' && !Array.isArray(raw.git) ? raw.git : {};
+  const commits = (Array.isArray(gitRaw.commits) ? gitRaw.commits : [])
+    .map((c) => ({
+      sha: summaryText(c?.sha, 16),
+      subject: summaryText(c?.subject, 160) || '',
+    }))
+    .filter((c) => c.sha)
+    .slice(0, 20);
+  const uncommitted = (Array.isArray(gitRaw.uncommitted) ? gitRaw.uncommitted : [])
+    .map((line) => summaryText(line, 300))
+    .filter(Boolean)
+    .slice(0, 50);
+  const changedFiles = (Array.isArray(gitRaw.changed_files) ? gitRaw.changed_files : [])
+    .map((f) => {
+      const path = summaryText(typeof f === 'string' ? f : f?.path, 300);
+      if (!path) return null;
+      return {
+        path,
+        status: summaryText(f?.status, 20) || 'modified',
+        additions: summaryInt(f?.additions) ?? 0,
+        deletions: summaryInt(f?.deletions) ?? 0,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 50);
+  const verificationRaw = raw.verification && typeof raw.verification === 'object' ? raw.verification : {};
+  const receipts = (Array.isArray(verificationRaw.receipts) ? verificationRaw.receipts : [])
+    .map(sanitizeReceipt)
+    .filter(Boolean);
+  const status = ['verified', 'failed', 'unverified'].includes(verificationRaw.status)
+    ? verificationRaw.status
+    : 'unverified';
+  const verification = {
+    status,
+    ok: verificationRaw.ok === true,
+    verified: verificationRaw.verified === true,
+    receiptsCount: summaryInt(verificationRaw.receipts_count ?? verificationRaw.receiptsCount) ?? receipts.length,
+    passedReceipts: summaryInt(verificationRaw.passed_receipts ?? verificationRaw.passedReceipts) ?? 0,
+    failedReceipts: summaryInt(verificationRaw.failed_receipts ?? verificationRaw.failedReceipts) ?? 0,
+    passed: summaryInt(verificationRaw.passed),
+    failed: summaryInt(verificationRaw.failed),
+    total: summaryInt(verificationRaw.total),
+    evidence: summaryText(verificationRaw.evidence, 240),
+    receipts,
+  };
+  const overlaps = (Array.isArray(raw.overlaps) ? raw.overlaps : [])
+    .map(sanitizeOverlapWarning)
+    .filter(Boolean)
+    .slice(0, 100);
+  const watchdogRaw = raw.watchdog && typeof raw.watchdog === 'object' ? raw.watchdog : {};
+  const warnings = (Array.isArray(watchdogRaw.warnings) ? watchdogRaw.warnings : [])
+    .map(sanitizeWatchdogWarning)
+    .filter(Boolean)
+    .slice(0, 20);
+  const worktreeRaw = raw.worktree && typeof raw.worktree === 'object' ? raw.worktree : null;
+  return {
+    version: 1,
+    cardId: summaryText(raw.card_id ?? raw.cardId, 80),
+    state: summaryText(raw.state, 40),
+    compact: summaryText(raw.compact, 500) || '',
+    git: {
+      available: gitRaw.available === true,
+      repoRoot: summaryText(gitRaw.repo_root ?? gitRaw.repoRoot, 400),
+      branch: summaryText(gitRaw.branch, 120),
+      head: summaryText(gitRaw.head, 16),
+      base: summaryText(gitRaw.base, 16),
+      commits,
+      uncommitted,
+      uncommittedCount: summaryInt(gitRaw.uncommitted_count ?? gitRaw.uncommittedCount) ?? uncommitted.length,
+      changedFiles,
+      additions: summaryInt(gitRaw.additions) ?? 0,
+      deletions: summaryInt(gitRaw.deletions) ?? 0,
+    },
+    verification,
+    overlaps,
+    watchdog: { warnings },
+    worktree: worktreeRaw
+      ? {
+          path: summaryText(worktreeRaw.path, 400),
+          branch: summaryText(worktreeRaw.branch, 120),
+          baseSha: summaryText(worktreeRaw.base_sha ?? worktreeRaw.baseSha, 24),
+          created: worktreeRaw.created === true,
+          cleanup: worktreeRaw.cleanup && typeof worktreeRaw.cleanup === 'object'
+            ? {
+                ok: worktreeRaw.cleanup.ok === true,
+                removed: worktreeRaw.cleanup.removed === true,
+                reason: summaryText(worktreeRaw.cleanup.reason, 60),
+              }
+            : null,
+        }
+      : null,
+    verifiedDone: raw.verified_done === true || raw.verifiedDone === true,
+  };
+}
+
+function structuredVerification(raw) {
+  const summary = raw?.summary && typeof raw.summary === 'object' && !Array.isArray(raw.summary)
+    ? raw.summary
+    : null;
+  const rawReceipts = Array.isArray(summary?.verification?.receipts)
+    ? summary.verification.receipts
+    : Array.isArray(raw?.verification_receipts)
+      ? raw.verification_receipts
+      : Array.isArray(raw?.verification?.receipts)
+        ? raw.verification.receipts
+        : null;
+  if (summary || rawReceipts) {
+    const safeSummary = summary ? sanitizeCardSummary(summary) : null;
+    const receipts = (rawReceipts || []).map(sanitizeReceipt).filter(Boolean);
+    const verification = safeSummary?.verification
+      ?? (receipts.length > 0 ? { ...sanitizeCardSummary({ verification: { status: receipts.every((r) => r.ok) ? 'verified' : 'failed', receipts } }).verification } : null);
+    if (!verification) return null;
+    return { summary: safeSummary, verification, receipts };
+  }
+  return null;
+}
+
 function extractReportVerification(raw, reportText) {
   const state = typeof raw?.state === 'string' ? raw.state.trim().toLowerCase() : '';
   const outcome = typeof raw?.outcome === 'string' ? raw.outcome.trim().toLowerCase() : '';
   const doneClaim = state === 'done' || outcome === 'succeeded' || outcome === 'completed';
   if (!doneClaim) {
     return { status: 'unverified', claimed: null, evidence: null, testsPassed: null, testsTotal: null };
+  }
+  // Structured verification receipts from the bridge are authoritative proof
+  // of verified-done; agent prose is never trusted when structured data exists.
+  const structured = structuredVerification(raw);
+  if (structured) {
+    const v = structured.verification;
+    const allOk = v.status === 'verified' && v.verified !== false && v.failedReceipts === 0
+      && !(typeof v.failed === 'number' && v.failed > 0)
+      && !(typeof v.passed === 'number' && typeof v.total === 'number' && v.passed < v.total)
+      && v.receipts.every((r) => r.ok === true);
+    if (allOk && v.receipts.length > 0) {
+      return {
+        status: 'verified',
+        claimed: 'done',
+        evidence: v.evidence || summaryText(`${v.receipts[v.receipts.length - 1].command} passed`, 240),
+        testsPassed: v.passed,
+        testsTotal: v.total,
+      };
+    }
+    return {
+      status: 'unverified',
+      claimed: 'done',
+      evidence: v.evidence || (v.receipts.length > 0 ? 'verification receipt failed' : null),
+      testsPassed: v.passed,
+      testsTotal: v.total,
+    };
   }
   const text = String(reportText ?? '');
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -1775,6 +2019,8 @@ function parseReportSummary(raw, fileName, laneNames) {
   const startedAt = toIso(raw.started_at ?? raw.startedAt);
   const finishedAt = toIso(raw.finished_at ?? raw.finishedAt ?? raw.updated_at ?? raw.updatedAt);
   const git = raw.git && typeof raw.git === 'object' ? raw.git : null;
+  const structured = structuredVerification(raw);
+  const summary = structured?.summary ?? null;
   return {
     id,
     title: redact(String(raw.title ?? id)),
@@ -1788,6 +2034,7 @@ function parseReportSummary(raw, fileName, laneNames) {
       : typeof raw.sessionId === 'string'
         ? raw.sessionId
         : null,
+    workdir: typeof raw.workdir === 'string' ? redact(String(raw.workdir)) : null,
     startedAt,
     finishedAt,
     tokens,
@@ -1795,6 +2042,7 @@ function parseReportSummary(raw, fileName, laneNames) {
     tokensActive: tokensActive(tokens),
     costUsd: finiteOrNull(raw.costUsd ?? raw.cost),
     verification,
+    summary,
     reportText: rawText ? redact(shortReportText(rawText, REPORT_TEXT_MAX)) : '',
     git: git
       ? {
@@ -1880,6 +2128,15 @@ function enrichCardsWithReports(cards, reports, sessions, now) {
     }
     if (report.reportText) next.report = report.reportText;
     next.verification = report.verification;
+    if (report.summary) {
+      next.summary = report.summary;
+      next.summaryCompact = report.summary.compact || null;
+      next.verificationReceipts = report.summary.verification.receipts;
+      next.overlapWarnings = report.summary.overlaps;
+      next.watchdogWarnings = report.summary.watchdog.warnings;
+      if (report.summary.worktree) next.worktree = report.summary.worktree;
+    }
+    if (report.workdir) next.workdir = report.workdir;
     if (report.sessionId) next.sessionId = report.sessionId;
     next.reportFile = report.fileName;
     next.reportState = report.state;

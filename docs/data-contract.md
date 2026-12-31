@@ -60,6 +60,11 @@ Card claims & history (Delta 23, additive):
 - Card `history`: chronological array of timestamped events `{at: ISO|null, cardId, lane, type, actor, holder, from, to, detail}` where `type` is one of `claim_acquired | claim_denied | claim_released | claim_expired | started | done | failed | parked | retrying | requeued | rejected | waiting | stopped`. Missing `at` renders as localized Unknown, never invented; malformed events are dropped.
 - Top-level `cardClaims[]` and `cardHistory[]` mirror the bridge artifacts (`card-claims.json`, `card-history.jsonl`) read-only with the same fixed-basename, 2 MiB cap, symlink-safe and redaction rules as other bridge artifacts.
 
+Compact card summary & verification receipts (v2.9.0, additive):
+- `summary`: `{version, cardId, state, compact, git:{available, repoRoot, branch, head, base, commits:[{sha, subject}], uncommitted:[], uncommittedCount, changedFiles:[{path, status, additions, deletions}], additions, deletions}, verification:{status:'verified'|'failed'|'unverified', ok, verified, receiptsCount, passedReceipts, failedReceipts, passed, failed, total, evidence, receipts:[{kind:'test'|'lint'|'typecheck'|'build'|'check', command, ok, exitCode, passed, failed, total}]}, overlaps:[{path, withCard, withLane, withWorkdir, withBranch}], watchdog:{warnings:[{code:'stall'|'repeated_failure'|'high_turns'|string, message, at, observed?, threshold?, observedMs?, thresholdMs?, signature?}]}, worktree:{path, branch, baseSha, created, cleanup}|null, verifiedDone}` or absent/null on legacy cards.
+- `summaryCompact`, `verificationReceipts[]`, `overlapWarnings[]`, `watchdogWarnings[]`, `workdir`, `worktree` mirror the summary fields for convenience. Malformed entries are dropped, strings are redacted and bounded.
+- Verified-done from structured receipts: all receipts ok/exit 0 and no failed count ⇒ verified; any failed receipt or contradiction ⇒ unverified (claimed done, mismatch); structured summary with no receipts ⇒ unverified; agent prose never verifies a card when structured data exists. Watchdog warnings are warn-only and never imply an abort.
+
 Rules:
 - Read-only v1: no endpoint mutates queue, STOP, sessions, or files.
 - Secrets never appear: no API keys, passwords, env values; collector redacts secret patterns in report/tool text.

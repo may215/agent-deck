@@ -15,6 +15,12 @@ outbox/state/report files that the Agent Deck collector reads (read-only).
 | `failure-triage.mjs` | Automatic failure triage: classify, split budget cards, retry transient, park with evidence |
 | `progress-events.mjs` | Immediate progress events (`progress-events.jsonl`), atomic heartbeat, replay reader |
 | `card-claims.mjs` | Exclusive card claims (`card-claims.json`), lease watcher, listeners and timestamped `card-history.jsonl` |
+| `git-worktree.mjs` | Opt-in per-card git worktree isolation, safe cleanup, git truth and read-only `merge-tree` conflict checks |
+| `verification-receipts.mjs` | Auto-extracted test/lint/build receipts and structured verification summary (never trusts agent prose) |
+| `card-work-overlap.mjs` | Active-work registry (`active-work.json`) and advisory file-overlap warnings across parallel lanes/worktrees |
+| `warn-watchdog.mjs` | Warn-only watchdog thresholds (stall, repeated identical failures, high turns); never aborts |
+| `card-summary.mjs` | Compact per-card summary (git truth, verification receipts, overlaps, watchdog warnings) |
+| `agy-patterns.test.mjs` | Regression tests for worktrees, receipts, overlaps, warn watchdog and compact summary |
 | `queue-runner.test.mjs` | Regression tests against a local stub API |
 | `dispatcher.test.mjs` | Dispatcher routing, safety and idempotency tests |
 | `failure-triage.test.mjs` | Failure classification, split, retry, parking, audit lineage and redaction tests |
@@ -65,6 +71,12 @@ Environment variables override config values:
 | `AGENT_DECK_BRIDGE_CARD_CLAIMS` | unset (config) | `1`/`true` or `0`/`false` override for `cardClaims.enabled`; disabled writes no claim/history files and keeps legacy behavior |
 | `AGENT_DECK_BRIDGE_CLAIM_LEASE_MS` | `120000` | Claim lease duration in ms (clamped 5000..3600000), renewed on every card poll while running |
 | `AGENT_DECK_BRIDGE_CLAIM_HISTORY_MAX` | `2000` | Max events kept in `card-history.jsonl` (oldest compacted atomically) |
+| `AGENT_DECK_BRIDGE_WORKTREES` | unset (config) | `1`/`true` or `0`/`false` override for `worktreeIsolation.enabled` |
+| `AGENT_DECK_BRIDGE_WORKTREE_CLEANUP` | unset (config) | `1`/`true` or `0`/`false` override for `worktreeIsolation.cleanupOnFinish` |
+| `AGENT_DECK_BRIDGE_WARN_WATCHDOG` | unset (config) | `1`/`true` or `0`/`false` override for the warn-only `warnWatchdog.enabled` |
+| `AGENT_DECK_BRIDGE_STALL_WARN_MS` | `90000` | Warn-only stall threshold in ms (never aborts; abort threshold stays `timeoutWatchdog.stallTimeoutMs`) |
+| `AGENT_DECK_BRIDGE_LOOP_WARN_COUNT` | `4` | Warn after this many consecutive identical failed tool calls |
+| `AGENT_DECK_BRIDGE_TURN_WARN` | `40` | Warn once a running card reaches this turn count |
 
 Secrets are read only from the password file and are never written to logs,
 reports, outbox files, state or config examples.
@@ -412,3 +424,101 @@ updates and a lightweight workspace fingerprint. Config `timeoutWatchdog`
   timeout evidence (attempts, timestamps, reason, elapsed/limit, previous
   attempt, changed_since_previous, audit ref). Env overrides
   `AGENT_DECK_BRIDGE_MAX_ATTEMPTS`, `AGENT_DECK_BRIDGE_RETRY_DELAY_MS`.
+
+## Worker patterns (inspired by sdairs/agy-opencode-workers, MIT)
+
+Five original patterns were implemented for Agent Deck (Node.js only, no code
+copied) after studying the MIT-licensed `sdairs/agy-opencode-workers` project.
+Attribution is inspirational only; the implementation here is written from
+scratch for Agent Deck's queue/report architecture.
+
+### 1. Git worktree isolation per running card
+
+`worktreeIsolation` is opt-in (`enabled: false` by default) or per card
+(`{ "worktree": true }` / `{ "isolate": true }`). When active, `git-worktree.mjs`
+creates an isolated worktree under `<bridgeDir>/worktrees/<repo-hash>/<card-slug>`
+on branch `agent-deck/<card-slug>` and the card session runs there; the shared
+repository directory is untouched and the directory lock is skipped so different
+lanes can run in parallel on the same repo (each in its own worktree).
+
+- **Safe creation:** an existing path is reused only when it is a registered
+  worktree for that repo and completely clean; a dirty/untracked worktree is
+  never overwritten and fails with `worktree:worktree_dirty` (dirty lines kept
+  in the report). A non-git directory fails with `worktree:not_git_repo`.
+- **Safe cleanup:** `cleanupOnFinish: true` (or `AGENT_DECK_BRIDGE_WORKTREE_CLEANUP=1`)
+  removes only clean worktrees via `git worktree remove` (no `--force`);
+  dirty worktrees stay intact with `worktree_cleanup.reason = "dirty_worktree"`.
+  Branches are kept by default; opt-in branch deletion uses safe
+  `git branch -d` (merged only) and records `branch_deleted: false` otherwise.
+- **Merge conflict check (before manual merge):** read-only `git merge-tree
+  --write-tree --name-only`, never a merge. Use the helper or CLI:
+
+```bash
+node bridge/git-worktree.mjs check-conflicts --repo /path/to/repo [--base HEAD] [--branches agent-deck/a,agent-deck/b]
+node bridge/git-worktree.mjs list --repo /path/to/repo
+node bridge/git-worktree.mjs clean --repo /path/to/repo --worktree /path/to/wt [--delete-branch]
+```
+
+With no `--branches` it auto-discovers `agent-deck/*` branches and checks
+base-vs-branch plus branch pairs. JSON result: `{clean, branches, checks:[{pair,
+ok, conflicts, error?}]}`; CLI exits non-zero on conflicts. The bridge never
+merges or pushes; Meir reviews and merges manually after a clean check.
+
+### 2. Automatic verification receipts
+
+`verification-receipts.mjs` parses actual tool-call parts from session
+messages for verification commands (`node --test`, `npm test`, `npm run
+lint|typecheck|build|check`, `pnpm`/`yarn`/`bun`, `tsc`, `eslint`, `vitest`,
+`jest`, `make test|check|lint`). Each receipt records `{kind, command, ok,
+exit_code, passed, failed, total, output_tail}` with counts parsed from Node
+test/TAP, Jest, Vitest, Mocha or ratio output. `summary.verification.status` is
+`verified` only when at least one receipt exists, every exit code is 0 and no
+failed/contradicting count exists; failed receipts yield `failed`; no receipts
+yield `unverified` even if the agent prose says all tests passed. A done card
+gets `summary.verified_done: true` only from passing receipts. Secrets in
+commands/output tails are redacted and tails are bounded.
+
+### 3. File-overlap warnings across parallel lanes/worktrees
+
+`card-work-overlap.mjs` keeps a fixed safe `active-work.json` in the bridge
+directory (`locks/active-work.lock`, atomic temp+rename, pid-alive filtering,
+no prompts/secrets). While a card runs, the runner registers/updates its repo
+root, worktree path, branch, base, declared `card.files` and observed changed
+files. Before/while overwriting, files shared with another live card/lane on
+the same repo root produce advisory `overlap_warnings` in the running outbox and
+final report (`{path, with_card, with_lane, with_workdir, with_branch}`) plus a
+one-time `WARN card ... file overlap` console line. Warnings never block or
+overwrite work. The collector/deck surface them as `overlapWarnings`.
+
+### 4. Warn-only watchdog thresholds
+
+`warnWatchdog` (separate from the aborting `timeoutWatchdog`) warns without
+ever aborting or interrupting a session:
+
+```json
+{ "enabled": true, "stallWarnMs": 90000, "loopWarnCount": 4, "turnWarn": 40 }
+```
+
+- `stall`: no progress event past `stallWarnMs`.
+- `repeated_failure`: `loopWarnCount` consecutive identical failed tool calls.
+- `high_turns`: turn count reached `turnWarn` (from session info or assistant
+  message count).
+
+Warnings are `{code, message, at, observed?, threshold?, observed_ms?,
+threshold_ms?, signature?}` in the running outbox and report
+(`watchdog_warnings`), logged once per code, and cleared when the condition
+recovers on the next poll. Env overrides: `AGENT_DECK_BRIDGE_WARN_WATCHDOG`,
+`AGENT_DECK_BRIDGE_STALL_WARN_MS`, `AGENT_DECK_BRIDGE_LOOP_WARN_COUNT`,
+`AGENT_DECK_BRIDGE_TURN_WARN`.
+
+### 5. Compact per-card summary
+
+Every finished report includes a structured `summary` built by
+`card-summary.mjs`: git truth (`commits[]`, `uncommitted[]`,
+`uncommitted_count`, `changed_files[]`, branch/base/head), verification
+summary + receipts, overlap warnings, watchdog warnings, isolated worktree
+info, `verified_done` and a bounded redacted `compact` line, e.g.
+`card X · done · git 1 commit/0 uncommitted · verification verified (12/12 passed) · overlaps 0 · watchdog 0`.
+Running outboxes carry the live `overlap_warnings`/`watchdog_warnings`. The
+collector (`1.5.0+`) maps them per card and the deck shows the compact summary
+panel (HE/EN) in the card drawer.

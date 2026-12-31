@@ -73,5 +73,17 @@
   "timeoutWatchdog": {
     "enabled": true,
     "stallTimeoutMs": 600000
+  },
+  "warnWatchdog": {
+    "enabled": true,
+    "stallWarnMs": 90000,
+    "loopWarnCount": 4,
+    "turnWarn": 40
+  },
+  "worktreeIsolation": {
+    "enabled": false,
+    "dir": "worktrees",
+    "baseRef": "HEAD",
+    "cleanupOnFinish": false
   }
 }

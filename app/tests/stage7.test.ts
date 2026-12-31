@@ -79,7 +79,7 @@ test('reset_all_settings_toast_uses_restored_default_hebrew_locale', () => {
 });
 
 test('translations_cover_localized_mode_units_and_stage_seven_without_stale_placeholders', () => {
-  assert.equal(APP_VERSION, '2.8.0');
+  assert.equal(APP_VERSION, '2.9.0');
   assert.equal(APP_STAGE, 7);
   assert.equal(TOTAL_STAGES, 7);
 

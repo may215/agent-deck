@@ -64,6 +64,36 @@ import {
   sanitizeAttemptSnapshot,
   workspaceFingerprint,
 } from './card-timeout.mjs';
+import {
+  cleanupWorktree,
+  collectGitTruth,
+  findRepoRoot,
+  getHead,
+  prepareWorktree,
+} from './git-worktree.mjs';
+import {
+  extractVerificationReceipts,
+  summarizeVerificationReceipts,
+} from './verification-receipts.mjs';
+import {
+  DEFAULT_WARN_WATCHDOG_CONFIG,
+  evaluateWarnWatchdog,
+  normalizeWarnWatchdogConfig,
+} from './warn-watchdog.mjs';
+import {
+  activeWorkKey,
+  computeActiveOverlaps,
+  overlapWarningKeys,
+  registerOrUpdateActiveWork,
+  removeActiveWork,
+} from './card-work-overlap.mjs';
+import {
+  buildCardSummary,
+  sanitizeCardSummary,
+  sanitizeOverlapWarnings,
+  sanitizeReceipts,
+  sanitizeWatchdogWarnings,
+} from './card-summary.mjs';
 
 export const MAX_SESSION_CONTEXT_TOKENS = 100000;
 export const DEFAULT_CARD_TOKEN_BUDGET = 250000;
@@ -79,6 +109,37 @@ export const DEFAULT_FILTERS = Object.freeze({
   maxDiffStatChars: 2000,
   maxChangedFiles: 50,
 });
+
+export const DEFAULT_WORKTREE_ISOLATION_CONFIG = Object.freeze({
+  enabled: false,
+  dir: 'worktrees',
+  baseRef: 'HEAD',
+  cleanupOnFinish: false,
+});
+
+export function normalizeWorktreeIsolationConfig(raw = {}, env = {}, bridgeDir = null) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const bool = (value, fallback) => {
+    if (value === undefined || value === null || value === '') return fallback;
+    if (typeof value === 'boolean') return value;
+    const v = String(value).trim().toLowerCase();
+    if (['1', 'true', 'on', 'yes'].includes(v)) return true;
+    if (['0', 'false', 'off', 'no'].includes(v)) return false;
+    return fallback;
+  };
+  const enabled = bool(env.AGENT_DECK_BRIDGE_WORKTREES, bool(src.enabled, false));
+  const cleanupOnFinish = bool(
+    env.AGENT_DECK_BRIDGE_WORKTREE_CLEANUP,
+    bool(src.cleanupOnFinish, false)
+  );
+  const baseRefRaw = typeof src.baseRef === 'string' ? src.baseRef.trim() : '';
+  const baseRef = /^[A-Za-z0-9._/-]{1,120}$/.test(baseRefRaw) && !baseRefRaw.includes('..')
+    ? baseRefRaw
+    : 'HEAD';
+  const dirRaw = typeof src.dir === 'string' && src.dir.trim() ? src.dir.trim() : 'worktrees';
+  const dir = bridgeDir ? resolve(bridgeDir, expandHome(dirRaw)) : expandHome(dirRaw);
+  return { enabled, dir, baseRef, cleanupOnFinish };
+}
 
 export const DEFAULT_CONFIG = Object.freeze({
   opencodeBaseUrl: 'http://127.0.0.1:4096',
@@ -103,6 +164,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   progressEvents: DEFAULT_PROGRESS_EVENTS_CONFIG,
   cardClaims: DEFAULT_CARD_CLAIMS_CONFIG,
   timeoutWatchdog: DEFAULT_TIMEOUT_WATCHDOG_CONFIG,
+  warnWatchdog: DEFAULT_WARN_WATCHDOG_CONFIG,
+  worktreeIsolation: DEFAULT_WORKTREE_ISOLATION_CONFIG,
 });
 
 export const LANES = Object.freeze({
@@ -392,6 +455,10 @@ export function sanitizeReport(report, filters = DEFAULT_FILTERS) {
   if (out.tokens !== undefined) out.tokens = filterTokens(out.tokens);
   if (Array.isArray(out.last_texts)) out.last_texts = filterTexts(out.last_texts, f);
   if (out.git !== undefined) out.git = sanitizeGitState(out.git, f);
+  if (out.verification_receipts !== undefined) out.verification_receipts = sanitizeReceipts(out.verification_receipts);
+  if (out.overlap_warnings !== undefined) out.overlap_warnings = sanitizeOverlapWarnings(out.overlap_warnings);
+  if (out.watchdog_warnings !== undefined) out.watchdog_warnings = sanitizeWatchdogWarnings(out.watchdog_warnings);
+  if (out.summary !== undefined) out.summary = sanitizeCardSummary(out.summary, f);
   return out;
 }
 
@@ -527,6 +594,8 @@ export function loadConfig(env = process.env, argv = process.argv) {
     progressEvents: normalizeProgressEventsConfig(raw.progressEvents, env),
     cardClaims: normalizeCardClaimsConfig(raw.cardClaims, env),
     timeoutWatchdog: normalizeTimeoutWatchdogConfig(raw.timeoutWatchdog, env),
+    warnWatchdog: normalizeWarnWatchdogConfig(raw.warnWatchdog, env),
+    worktreeIsolation: normalizeWorktreeIsolationConfig(raw.worktreeIsolation, env, dir),
   };
 }
 
@@ -878,6 +947,15 @@ function acquireDirLock(lane, card) {
   }, nowMs);
 }
 
+// Cards running in an isolated git worktree never modify the shared directory,
+// so they do not take the directory lock (different lanes can run in parallel
+// on the same repo, each in its own worktree; overlap warnings are advisory).
+function cardUsesWorktree(card) {
+  const c = cfg();
+  const wt = normalizeWorktreeIsolationConfig(c.worktreeIsolation, {}, c.dir);
+  return wt.enabled || card?.worktree === true || card?.worktree === 'true' || card?.isolate === true;
+}
+
 // --- Waiting / rejection reporting --------------------------------------
 const waitingLogKeys = new Set();
 const waitingAlertLogKeys = new Set();
@@ -1116,6 +1194,8 @@ async function runCard(card, lane, claimRes = null, state = null) {
   const timeoutMs = timeoutMinutes * 60 * 1000;
   const watchdog = normalizeTimeoutWatchdogConfig(c.timeoutWatchdog, {});
   const stallMs = watchdog.enabled ? watchdog.stallTimeoutMs : 0;
+  const warnWatchdogCfg = normalizeWarnWatchdogConfig(c.warnWatchdog, {});
+  const worktreeCfg = normalizeWorktreeIsolationConfig(c.worktreeIsolation, {}, c.dir);
   const triageCfg = normalizeFailureTriageConfig(c.failureTriage, {});
   const maxAttempts = triageCfg.maxAttempts;
   const retryEntry = state && state.retries && Object.prototype.hasOwnProperty.call(state.retries, card.id)
@@ -1146,8 +1226,125 @@ async function runCard(card, lane, claimRes = null, state = null) {
     max_attempts: maxAttempts,
     updated_at: now(),
   };
+
+  // Git worktree isolation (opt-in config or per-card `worktree: true`).
+  // Safe creation refuses dirty existing paths; the card session runs inside
+  // the isolated worktree while the original directory stays untouched.
+  let workdir = card.directory;
+  let repoRoot = null;
+  let baseSha = null;
+  let worktreeInfo = null;
+  const wantWorktree = worktreeCfg.enabled || card.worktree === true || card.worktree === 'true' || card.isolate === true;
+  try { repoRoot = findRepoRoot(workdir); } catch { repoRoot = null; }
+  if (wantWorktree) {
+    if (!repoRoot) {
+      out.state = 'failed';
+      out.error = 'worktree:not_git_repo';
+      out.worktree_error = 'not_git_repo';
+      out.updated_at = now();
+      writeLaneOutbox(lane, out);
+      writeReport(lane, card.id, out);
+      log(lane.name, `card ${card.id} worktree failed: not_git_repo`);
+      return out;
+    }
+    let wt;
+    try {
+      wt = prepareWorktree({
+        repoDir: workdir,
+        worktreesDir: worktreeCfg.dir,
+        cardId: card.id,
+        baseRef: card.base_ref || worktreeCfg.baseRef,
+      });
+    } catch (err) {
+      wt = { ok: false, reason: 'worktree_error', error: short(err, c.filters.maxErrorChars) };
+    }
+    if (!wt.ok) {
+      out.state = 'failed';
+      out.error = `worktree:${wt.reason}`;
+      out.worktree_error = wt.reason || 'worktree_error';
+      out.worktree = {
+        reason: wt.reason || 'worktree_error',
+        path: wt.path ? short(wt.path, 300) : null,
+        dirty: Array.isArray(wt.dirty) ? wt.dirty.slice(0, 20).map((line) => short(line, 200)) : [],
+        error: wt.error ? short(wt.error, c.filters.maxErrorChars) : null,
+      };
+      out.updated_at = now();
+      writeLaneOutbox(lane, out);
+      writeReport(lane, card.id, out);
+      log(lane.name, `card ${card.id} worktree failed: ${wt.reason}`);
+      return out;
+    }
+    workdir = wt.path;
+    repoRoot = wt.repoRoot;
+    baseSha = wt.baseSha;
+    worktreeInfo = {
+      name: wt.name,
+      path: wt.path,
+      branch: wt.branch,
+      base_sha: wt.baseSha,
+      created: wt.created,
+      cleanup: null,
+    };
+    out.workdir = workdir;
+    out.worktree = { ...worktreeInfo };
+    out.branch = wt.branch;
+    out.base_sha = wt.baseSha;
+  } else if (repoRoot) {
+    try { baseSha = getHead(repoRoot); } catch { baseSha = null; }
+  }
+
+  const activeKey = activeWorkKey(card.id, lane.name);
+  const declaredFiles = Array.isArray(card.files)
+    ? card.files.filter((f) => typeof f === 'string' && f.trim())
+    : [];
+  const currentWorkFiles = () => {
+    const files = new Set(declaredFiles);
+    if (repoRoot) {
+      try {
+        const truth = collectGitTruth(workdir, baseSha, { maxFiles: c.filters.maxChangedFiles });
+        for (const f of truth.changed_files || []) files.add(f.path);
+      } catch {}
+    }
+    return [...files].sort();
+  };
+  let loggedOverlapKeys = new Set();
+  const refreshOverlaps = (startedAtIso = null) => {
+    if (!repoRoot) return [];
+    const files = currentWorkFiles();
+    try {
+      registerOrUpdateActiveWork(c.dir, {
+        key: activeKey,
+        cardId: card.id,
+        lane: lane.name,
+        repoRoot,
+        workdir,
+        branch: worktreeInfo?.branch ?? null,
+        baseSha,
+        files,
+        startedAt: startedAtIso || out.started_at || now(),
+        now: now(),
+      });
+    } catch {}
+    let overlaps = [];
+    try {
+      overlaps = computeActiveOverlaps(c.dir, { key: activeKey, repoRoot, workdir, files });
+    } catch {
+      overlaps = [];
+    }
+    for (const ov of overlaps) {
+      const k = `${ov.with_card}|${ov.with_lane || ''}|${ov.path}`;
+      if (!loggedOverlapKeys.has(k)) {
+        loggedOverlapKeys.add(k);
+        log(lane.name, `WARN card ${card.id} file overlap ${short(ov.path, 120)} with ${ov.with_lane || '?'}/${ov.with_card}`);
+      }
+    }
+    loggedOverlapKeys = new Set(overlapWarningKeys(overlaps));
+    return overlaps;
+  };
+  const initialOverlaps = refreshOverlaps(now());
+  if (initialOverlaps.length > 0) out.overlap_warnings = initialOverlaps;
   writeLaneOutbox(lane, out);
-  const sessionBody = { title: card.title, location: { directory: card.directory } };
+  const sessionBody = { title: card.title, location: { directory: worktreeInfo ? workdir : card.directory } };
   if (card.agent) sessionBody.agent = card.agent;
   if (card.model) sessionBody.model = card.model;
   const created = await api('POST', '/api/session', sessionBody);
@@ -1181,6 +1378,8 @@ async function runCard(card, lane, claimRes = null, state = null) {
   let lastProgressKind = 'start';
   let signature = null;
   let progressEvents = 0;
+  let lastInfo = null;
+  const warnedCodes = new Set();
 
   const stopTimedOutSession = async (verdict) => {
     let interrupted = false;
@@ -1259,9 +1458,10 @@ async function runCard(card, lane, claimRes = null, state = null) {
     out.tokens = filterTokens(info?.tokens);
     usage = readTokenUsage(info);
     out.context_tokens = usage.contextTokens;
+    lastInfo = info;
 
     // Heartbeat progress detection: tokens/context, session event or file.
-    const fileFp = watchdog.enabled ? workspaceFingerprint(card.directory) : null;
+    const fileFp = watchdog.enabled ? workspaceFingerprint(workdir) : null;
     const nextSig = buildProgressSignature({ info, usage, fileFingerprint: fileFp });
     if (!signature) {
       signature = nextSig;
@@ -1277,6 +1477,31 @@ async function runCard(card, lane, claimRes = null, state = null) {
     }
     out.last_progress_at = new Date(lastProgressAt).toISOString();
     out.last_progress_kind = lastProgressKind;
+
+    // Warn-only watchdog: stall, repeated identical failures, high turns.
+    // Thresholds NEVER abort the session; they only record/log warnings.
+    if (warnWatchdogCfg.enabled) {
+      let liveMessages = null;
+      try {
+        liveMessages = await api('GET', `/api/session/${sessionId}/message?limit=30&order=desc`);
+      } catch {}
+      const warnRes = evaluateWarnWatchdog({
+        lastEventAt: lastProgressAt,
+        now: nowMs,
+        info,
+        messages: liveMessages,
+        config: warnWatchdogCfg,
+      });
+      out.watchdog_warnings = warnRes.warnings;
+      out.turns = warnRes.turns;
+      for (const w of warnRes.warnings) {
+        if (!warnedCodes.has(w.code)) {
+          warnedCodes.add(w.code);
+          log(lane.name, `WARN card ${card.id} watchdog ${w.code}: ${short(w.message, 160)}`);
+        }
+      }
+    }
+    if (repoRoot) out.overlap_warnings = refreshOverlaps(startedIso);
     writeLaneOutbox(lane, out);
 
     if (isActive && isStopped(lane)) {
@@ -1318,16 +1543,70 @@ async function runCard(card, lane, claimRes = null, state = null) {
     } else idleChecks = 0;
   }
   let messages = null;
-  try { messages = await api('GET', `/api/session/${sessionId}/message?limit=10&order=desc`); } catch {}
+  try { messages = await api('GET', `/api/session/${sessionId}/message?limit=50&order=desc`); } catch {}
   if (out.state === 'running') out.state = 'done';
   out.finished_at = now();
   out.updated_at = now();
   out.last_texts = extractTexts(messages, c.filters);
-  out.git = gitState(card.directory);
+  out.git = gitState(workdir);
+
+  // Verification receipts parsed from actual tool output/exit codes.
+  const receipts = extractVerificationReceipts(messages, { filters: c.filters, at: out.finished_at });
+  const verification = summarizeVerificationReceipts(receipts);
+  const finalWarn = warnWatchdogCfg.enabled
+    ? evaluateWarnWatchdog({
+        lastEventAt: lastProgressAt,
+        now: Date.now(),
+        info: lastInfo,
+        messages,
+        config: warnWatchdogCfg,
+      })
+    : { warnings: [], turns: out.turns ?? 0 };
+  out.watchdog_warnings = finalWarn.warnings;
+  out.turns = finalWarn.turns;
+  const finalOverlaps = refreshOverlaps(startedIso);
+  out.overlap_warnings = finalOverlaps;
+  const gitTruth = collectGitTruth(workdir, baseSha, { maxFiles: c.filters.maxChangedFiles });
+  if (worktreeInfo && worktreeCfg.cleanupOnFinish) {
+    let cleaned;
+    try {
+      cleaned = cleanupWorktree({
+        repoRoot,
+        worktreePath: worktreeInfo.path,
+        branch: worktreeInfo.branch,
+        deleteBranch: false,
+        force: false,
+      });
+    } catch (err) {
+      cleaned = { ok: false, removed: false, reason: 'cleanup_error', error: short(err, c.filters.maxErrorChars) };
+    }
+    worktreeInfo.cleanup = cleaned;
+    out.worktree = { ...worktreeInfo };
+    if (!cleaned.ok) {
+      log(lane.name, `WARN card ${card.id} worktree cleanup refused: ${cleaned.reason || 'error'}`);
+    }
+  }
+  const summary = buildCardSummary({
+    cardId: card.id,
+    state: out.state,
+    git: gitTruth,
+    verificationReceipts: receipts,
+    overlapWarnings: finalOverlaps,
+    watchdogWarnings: out.watchdog_warnings,
+    worktree: worktreeInfo,
+    filters: c.filters,
+  });
+  out.verification_receipts = receipts;
+  out.verification = verification;
+  out.summary = summary;
+  if (worktreeInfo) out.worktree = { ...worktreeInfo, cleanup: worktreeInfo.cleanup };
+  if (repoRoot) {
+    try { removeActiveWork(c.dir, activeKey); } catch {}
+  }
   writeLaneOutbox(lane, out);
   writeReport(lane, card.id, out);
   const tok = out.tokens || {};
-  log(lane.name, `card ${card.id} ${out.state} outcome=${out.outcome ?? 'null'} tokens_in=${tok.input ?? 0}/${effectiveBudget} ctx=${usage.contextTokens ?? 'n/a'}/${c.sessionContextCeiling}`);
+  log(lane.name, `card ${card.id} ${out.state} outcome=${out.outcome ?? 'null'} tokens_in=${tok.input ?? 0}/${effectiveBudget} ctx=${usage.contextTokens ?? 'n/a'}/${c.sessionContextCeiling} verification=${verification.status} overlaps=${finalOverlaps.length} watchdog=${(out.watchdog_warnings || []).length}`);
   return out;
 }
 
@@ -1466,6 +1745,7 @@ async function runOne(card, lane, state, scope = 'queue', claimRes = null) {
   try {
     out = await runCard(card, lane, claimRes, state);
   } catch (err) {
+    try { removeActiveWork(c.dir, activeWorkKey(card.id, lane.name)); } catch {}
     out = {
       id: card.id,
       title: card.title != null ? short(card.title, c.filters.maxTitleChars) : null,
@@ -1631,8 +1911,8 @@ async function tickLane(lane, state) {
         summary.waiting.push(entry);
         continue;
       }
-      const dirLock = acquireDirLock(lane, card);
-      if (!dirLock.ok) {
+      const dirLock = cardUsesWorktree(card) ? null : acquireDirLock(lane, card);
+      if (dirLock && !dirLock.ok) {
         releaseFileLock(laneLock);
         const entry = annotateWaiting(lane, state, card, reportWaiting(lane, card, dirLock.holder, 'directory_locked'), nowMs);
         pushAlert(entry);
@@ -1695,8 +1975,8 @@ async function tickLane(lane, state) {
   }
   const laneLock = acquireLaneLock(lane, card);
   if (!laneLock.ok) { reportWaiting(lane, card, laneLock.holder, 'lane_locked'); return; }
-  const dirLock = acquireDirLock(lane, card);
-  if (!dirLock.ok) {
+  const dirLock = cardUsesWorktree(card) ? null : acquireDirLock(lane, card);
+  if (dirLock && !dirLock.ok) {
     releaseFileLock(laneLock);
     const w = reportWaiting(lane, card, dirLock.holder, 'directory_locked');
     writeWaiting(lane, [w]);

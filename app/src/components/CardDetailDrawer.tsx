@@ -9,6 +9,7 @@ import {ModelTag, getModelLabel} from './ModelTag.tsx';
 import {ModelSwitchHistory} from './ModelSwitchHistory.tsx';
 import {CardClaimHistory} from './CardClaim.tsx';
 import {CardRuntimeMeta} from './CardRuntime.tsx';
+import {CardSummaryPanel} from './CardSummary.tsx';
 import {LaneBadge} from './LaneFrame.tsx';
 import {getLaneFrameClass, getLaneVisualKind} from '../lib/laneVisuals.ts';
 import type {PendingControlModalRequest} from './ControlConfirmModal.tsx';
@@ -465,6 +466,9 @@ export function CardDetailDrawer({
               </p>
             </div>
           </div>
+
+          {/* Compact verified summary: git truth, verification receipts, overlaps, warn-only watchdog */}
+          <CardSummaryPanel card={card} t={t} />
 
           {/* Delta 3: Per-Card Changes, Commits, CI Checks & PR (Read-Only Git) */}
           {card.changes && (() => {
