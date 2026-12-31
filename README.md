@@ -142,3 +142,5 @@ Every fix and addition is committed, documented here and in [CHANGELOG.md](CHANG
 - **Model distribution** across providers, **N lanes** by config, **multi-host** collectors, optional **dispatcher** across Mac/VPS/Oracle, and **project isolation** between lanes.
 - **Card version tagging** so stale or superseded cards can be archived safely.
 - Full capabilities list above; section screenshots in `docs/screenshots/`; sanitized queue-runner (bridge) included in the repo with env-based config.
+
+**Verified done means evidence.** A card is verified only when its report carries re-checkable evidence: tests passed, live version/health, diff or files changed, counts that reconcile. Claimed and verified are separate states; mismatches enter an audit queue. Verification lives in the queue layer, not the harness, so it works across tools through adapters.
