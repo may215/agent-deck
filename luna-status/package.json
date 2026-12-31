@@ -1,0 +1,15 @@
+{
+  "name": "agent-deck-luna-status",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only queue status service for Luna: two lanes, reports, health/version, token auth, Tailscale-only bind",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/luna-status.test.js"
+  },
+  "license": "MIT"
+}
