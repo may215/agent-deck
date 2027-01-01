@@ -2,6 +2,13 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [3.0.0] - 2026-01-01 (Agent Software Factory)
+### Added
+- **Agent Software Factory positioning** — README tagline, keywords, FAQ and HE section present Agent Deck as an Agent Software Factory (distributed company shipping software continuously) with real capabilities documented in `factory/core.mjs` and `factory/operations.mjs`.
+- **Factory operations layer** — decision inbox, company brain, observability snapshot and error envelopes; 7 new offline tests.
+- **Real brand banners** — light Meshiv and OptiFlow banners with live links at the bottom of the README.
+- Version bumped to `3.0.0` (`package.json`, `APP_VERSION`, HE/EN `VERSION_HISTORY`).
+
 ## [2.9.0] - 2026-12-31 (Worker Patterns: Worktrees, Receipts, Overlaps, Watchdog, Compact Summary)
 ### Added
 - **Compact card summary panel** (`src/components/CardSummary.tsx`, new) in `CardDetailDrawer`: shows the compact summary line, git truth (branch/head, commits, uncommitted files), verification receipts (kind, command, ok/fail, exit code, passed/total), file-overlap warnings (path + sibling lane/card) and warn-only watchdog warnings (stall, repeated identical failures, high turns), plus isolated worktree info — HE/EN with exact parity, accessible labels and `data-card-summary`/`data-summary-*` hooks. Legacy cards without a summary render unchanged.

@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.9.0';
+export const APP_VERSION = '3.0.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -13,6 +13,15 @@ export interface VersionReleaseNote {
 }
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
+  {
+    version: '3.0.0',
+    stage: 7,
+    date: '2026-01-01',
+    summaryEn:
+      'Agent Software Factory release (`v3.0.0`): Agent Deck is now positioned as an Agent Software Factory — a distributed company that ships software continuously. The software factory layer (`factory/core.mjs`, `factory/operations.mjs`) implements real, offline, tested capabilities: multi-host queue/claim/lease distribution, lane-aware jobs, observability snapshots (queue, lanes, hosts, verification, errors, usage, inbox, brain), structured error envelopes with lease-expiry retry/park, verification proof gate (done only with a real receipt), persistent decision inbox for human approvals, and a searchable, bounded company brain for lessons/decisions/playbooks. README tagline, keywords and capability documentation updated; real Meshiv and OptiFlow light banners added.',
+    summaryHe:
+      'גרסת Agent Software Factory (`v3.0.0`): Agent Deck מוצב מעתה כמפעל תוכנה מבוזר (Agent Software Factory) — חברה מבוזרת שמייצרת תוכנה ברציפות. שכבת המפעל (`factory/core.mjs`, `factory/operations.mjs`) מממשת יכולות אמיתיות, אופליין ובדוקות: הפצת תור/claim/lease בין כמה מכונות, מסלולים (lanes), תצפית (תור, מסלולים, מארחים, אימות, שגיאות, שימוש, תיבת החלטות ומוח החברה), מעטפות שגיאה מובנות עם ניסיון חוזר/חניה בפקיעת lease, שער אימות (done רק עם receipt אמיתי), תיבת החלטות מתמשכת לאישורי אדם, ומוח חברה מתמשך וניתן לחיפוש (לקחים, החלטות, playbooks). תגית README, מילות מפתח ותיעוד היכולות עודכנו; נוספו באנרים בהירים אמיתיים של משיב ו-OptiFlow.',
+  },
   {
     version: '2.9.0',
     stage: 7,

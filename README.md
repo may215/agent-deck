@@ -3,7 +3,8 @@
 # Agent Deck
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-4f46e5.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.9.0-6366f1.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0.0-6366f1.svg)](CHANGELOG.md)
+[![Agent Software Factory](https://img.shields.io/badge/Agent%20Software%20Factory-distributed%20%C2%B7%20verified-4f46e5.svg)](docs/SOFTWARE-FACTORY.md)
 [![Tests](https://img.shields.io/badge/tests-everything%20covered-22c55e.svg)](docs/testing.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg?logo=node.js&logoColor=white)](docs/install.md)
 [![OpenCode](https://img.shields.io/badge/adapter-OpenCode-312e81.svg)](docs/adapters.md)
@@ -16,9 +17,9 @@
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-e879f9.svg)](CONTRIBUTING.md)
 [![GitHub stars](https://img.shields.io/github/stars/may215/agent-deck?style=social)](https://github.com/may215/agent-deck)
 
-**Live control deck for AI coding agents — queue, sessions, tokens, verified done.**
+**Agent Deck is an Agent Software Factory — the live control deck for AI coding agents and the operating layer of a distributed company that ships software continuously.** Queue, lanes and hosts, observability, error handling, verification, a decision inbox and a company brain — all real, tested code, not slogans.
 
-Agent Deck shows what your coding agents are actually doing, in real time: which card is running, what is waiting, what is stuck, how many tokens burned, and whether a "done" report was verified against live evidence. Local-first, read-only by default, no telemetry, no cloud, no account.
+Agent Deck shows what your coding agents are actually doing, in real time: which card is running, what is waiting, what is stuck, how many tokens burned, and whether a "done" report was verified against live evidence. Beyond observability, the software factory layer distributes work across hosts and lanes, enforces verification receipts before `done`, handles failures with retry/park, collects human decisions in one inbox and remembers lessons in a searchable company brain. Local-first, read-only by default, no telemetry, no cloud, no account.
 
 ## Screenshots
 
@@ -102,6 +103,27 @@ Coding agents work blind spots into your day: a queue sits empty for hours, a st
 - **Production basics** — health route, versioned error logs with copyable toasts, settings export/import (no secrets), PWA install, Docker, noindex.
 - **Demo mode** — fictional data + clearly labeled "simulate live" toggle, so you can see everything before connecting anything. Demo activity is never presented as real.
 
+## Agent Software Factory
+
+Agent Deck is the control deck of an **Agent Software Factory**: a distributed company that produces software continuously. The factory capabilities live in real zero-dependency Node.js modules in [`factory/`](factory/README.md), run completely offline, reject secrets, and are covered by deterministic tests (`node --test factory/*.test.mjs` — 29 tests). See [`docs/SOFTWARE-FACTORY.md`](docs/SOFTWARE-FACTORY.md) for the architecture and machine plan.
+
+| Capability | What exists in code | Where |
+|---|---|---|
+| **Distribution** | Atomic multi-host claim with lease, fencing token, one active card per project, per-host completion accounting; two hosts work in parallel on different projects/lanes while an unverified host is denied | `factory/core.mjs`, `factory/operations.mjs`, `factory/*.test.mjs` |
+| **Observability** | `observe()` snapshot: queue depth and counts, per-lane breakdown, host health (active/online/offline/never seen), verified vs unverified done, proof rejections, error counters, success rate, token/time usage by project/provider, inbox and brain summaries | `factory/operations.mjs` (`observe`) |
+| **Error handling** | `FactoryError` codes, `errorEnvelope`/`safeRun` redacted error envelopes, lease-expiry sweep (requeue or park after max attempts), proof rejection without mutating status, budget-exceeded parking, secret rejection and redaction | `factory/core.mjs`, `factory/operations.mjs` |
+| **Queues** | Priority + FIFO queue, exclusive claim, lease heartbeat/renewal, crash recovery, retry attempts, manual stop/park states | `factory/core.mjs` |
+| **Verification** | Proof gate: `done` only from a real verification receipt (command allowlist, matching lease/job/host, exit 0, timestamps, evidence paths + SHA-256, pass/fail counts, no secrets); self-reported done is rejected | `factory/core.mjs` (`verifyProof`) |
+| **Lanes / hosts** | Machine registry with isolation levels and gate (no work before verified isolation), lane-aware jobs, host liveness from heartbeats/activity, distribution and active-lane summary | `factory/core.mjs`, `factory/operations.mjs` |
+| **Decision inbox** | Persistent human-decision queue (`request`, `resolve`, `list`, `snapshot`) with project/lane/job link, kinds, options, dedupe of open requests, resolved timestamp/note, bounded history, secret rejection | `factory/operations.mjs` (`createDecisionInbox`) |
+| **Company brain** | Persistent, bounded, searchable knowledge store for decisions/lessons/playbooks/architecture/facts with projects, tags, sources, scored recall, dedupe, redaction and corrupt-file tolerance | `factory/operations.mjs` (`createCompanyBrain`) |
+
+Quick check:
+
+```bash
+cd ~/agent-deck && node --test factory/*.test.mjs
+```
+
 ## Adapters
 
 One normalized snapshot contract, pluggable read-only adapters:
@@ -179,13 +201,15 @@ The v2.9.0 worker patterns (worktree isolation, verification receipts, file-over
 
 ## עברית
 
-**Agent Deck — דק חי לסוכני קוד: תור, סשנים, טוקנים, והושלם־מאומת.**
+**Agent Deck — Agent Software Factory: מפעל תוכנה מבוזר ודק חי לסוכני קוד — תור, מסלולים ומארחים, תצפית, טיפול בשגיאות, אימות, תיבת החלטות ומוח חברה.**
 
 רואים בזמן אמת מה הסוכנים עושים: איזה כרטיס רץ, מה מחכה, מה תקוע, כמה טוקנים נשרפו, והאם דוח "הושלם" אומת מול ראיות חיות. מקומי, קריאה בלבד כברירת מחדל, בלי טלמטריה ובלי ענן. ממשק עברית RTL מלא ואנגלית מלאה, עיצוב Liquid Glass בהיר וכהה, ניהול צבעים ופונטים, התראות תקיעה, אירועי התקדמות מיידיים בזרם חי (SSE) עם heartbeat, התחברות מחדש בלי כפילויות ויומן אירועים, ומצב דמו עם נתונים בדויים. התקנה: `npx agent-deck`. רישיון MIT.
 
 ## FAQ
 
-**What is Agent Deck?** A local-first observability dashboard for AI coding agents. It monitors agent sessions, subagents, card/task queues, token usage and cost, context-window fill, stuck or looping agents, permission prompts, and claimed-vs-verified task completion.
+**What is Agent Deck?** Agent Deck is an Agent Software Factory and a local-first control deck for AI coding agents. It monitors agent sessions, subagents, card/task queues, token usage and cost, context-window fill, stuck or looping agents, permission prompts, and claimed-vs-verified task completion — and its tested factory layer adds multi-host distribution, lanes, observability, error handling, verification receipts, a decision inbox and a company brain.
+
+**What is an Agent Software Factory?** A distributed company that produces software continuously: work is distributed across hosts and lanes, observed in real time, failures are handled explicitly, completion is verified by evidence, human decisions go to one inbox, and lessons accumulate in a company brain. In Agent Deck these are real modules in `factory/` (`core.mjs`, `operations.mjs`) with offline tests, not just positioning.
 
 **Which AI coding tools does it support?** OpenCode first, with a documented generic queue contract. Claude Code and Codex CLI adapters are on the roadmap, then multi-tool and multi-host (local machine + remote servers over Tailscale) views.
 
@@ -193,11 +217,11 @@ The v2.9.0 worker patterns (worktree isolation, verification receipts, file-over
 
 **Does it send my code or prompts anywhere?** No. Local-first, read-only collector, no telemetry, no cloud account. Secrets are redacted and never displayed or exported.
 
-**Keywords:** AI coding agents, agent dashboard, agent observability, LLM observability, OpenCode dashboard, Claude Code monitoring, Codex monitoring, subagent tracking, token usage, token cost tracking, context window, quota tracking, task queue, verified done, MCP, local-first, Hebrew RTL, Liquid Glass.
+**Keywords:** Agent Deck, Agent Software Factory, software factory, AI coding agents, agent dashboard, agent observability, LLM observability, OpenCode dashboard, Claude Code monitoring, Codex monitoring, subagent tracking, token usage, token cost tracking, context window, quota tracking, task queue, distribution, lanes, hosts, error handling, verification, verified done, decision inbox, company brain, MCP, local-first, Hebrew RTL, Liquid Glass.
 
 ## Built by
 
-Agent Deck is built by [optiflow](https://optiflow-ai.maysoft.dev/) — AI automation for service businesses. Our flagship product is [Meshiv](https://meshiv.app/): every customer inquiry answered and followed up on WhatsApp, without learning a new system. Agent Deck is the control deck we built to run our own coding agents without working blind, opened up for everyone.
+Agent Deck is built by [OptiFlow](https://optiflow.co.il/) — AI automation for service businesses. Our flagship product is [Meshiv](https://meshiv.app/): every customer inquiry answered and followed up on WhatsApp, without learning a new system. Agent Deck is the control deck we built to run our own coding agents without working blind, opened up for everyone.
 
 ## Changelog highlights
 
@@ -206,4 +230,22 @@ Every fix and addition is committed, documented here and in [CHANGELOG.md](CHANG
 - **Two-lane queues** with lane badges, per-lane + global STOP, and a **Failed column** with reason chips and retry status; failures auto-classify, split and requeue, or park to needs-me.
 - **Model distribution** across providers, **N lanes** by config, **multi-host** collectors, optional **dispatcher** across Mac/VPS/Oracle, and **project isolation** between lanes.
 - **Card version tagging** so stale or superseded cards can be archived safely.
+- **Agent Software Factory (v3.0.0)** — real tested factory modules for distribution, observability, error handling, queues, verification, lanes/hosts, decision inbox and company brain (`factory/core.mjs`, `factory/operations.mjs`, 29 offline tests).
 - Full capabilities list above; section screenshots in `docs/screenshots/`; sanitized queue-runner (bridge) included in the repo with env-based config.
+
+---
+
+<table align="center" border="0" cellpadding="6" cellspacing="0">
+  <tr>
+    <td align="center">
+      <a href="https://meshiv.app/" title="משיב — מענה ומעקב לפניות לקוחות בוואטסאפ">
+        <img src="https://raw.githubusercontent.com/may215/agent-deck/feat/agent-deck-lean-e2e/docs/banners/meshiv.svg" alt="משיב — מענה ומעקב לפניות לקוחות בוואטסאפ · meshiv.app" width="420" height="110" />
+      </a>
+    </td>
+    <td align="center">
+      <a href="https://optiflow.co.il/" title="OptiFlow — אוטומציות AI לעסקים בישראל">
+        <img src="https://raw.githubusercontent.com/may215/agent-deck/feat/agent-deck-lean-e2e/docs/banners/optiflow.svg" alt="OptiFlow — אוטומציות AI לעסקים בישראל · optiflow.co.il" width="420" height="110" />
+      </a>
+    </td>
+  </tr>
+</table>

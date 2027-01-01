@@ -48,6 +48,6 @@ test('production_server_and_docker_configs_pass_deployment_invariants', () => {
   );
 
   // Package scripts & version check
-  assert.equal(pkg.version, '2.9.0');
+  assert.equal(pkg.version, '3.0.0');
   assert.equal(pkg.scripts.start, 'node server.ts');
 });

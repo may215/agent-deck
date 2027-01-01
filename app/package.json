@@ -1,8 +1,8 @@
 {
   "name": "agent-deck-for-opencode",
   "private": false,
-  "version": "2.9.0",
-  "description": "Live, read-only iOS 26 Liquid Glass control deck for OpenCode AI-agent work.",
+  "version": "3.0.0",
+  "description": "Agent Deck — Agent Software Factory: live control deck and distributed software factory for AI coding agents (queues, lanes/hosts, observability, verification, error handling, decision inbox, company brain).",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -36,5 +36,27 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
-  }
+  },
+  "keywords": [
+    "agent-deck",
+    "agent-software-factory",
+    "software-factory",
+    "ai-coding-agents",
+    "agent-orchestration",
+    "agent-observability",
+    "llm-observability",
+    "task-queue",
+    "multi-host",
+    "lanes",
+    "verification",
+    "verified-done",
+    "error-handling",
+    "decision-inbox",
+    "company-brain",
+    "opencode",
+    "claude-code",
+    "codex",
+    "local-first",
+    "hebrew-rtl"
+  ]
 }
