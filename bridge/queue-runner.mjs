@@ -39,6 +39,7 @@ import {
 import {
   DEFAULT_CARD_CLAIMS_CONFIG,
   acquireCardClaim,
+  adoptCardClaim,
   appendCardHistory,
   normalizeCardClaimsConfig,
   releaseCardClaim,
@@ -46,6 +47,16 @@ import {
   sweepExpiredClaims,
   updateClaimSession,
 } from './card-claims.mjs';
+import {
+  DEFAULT_CARD_CONTROLS_CONFIG,
+  OPERATOR_AGENT,
+  clearCardControl,
+  consumeCardControl,
+  controlRank,
+  hasPendingStart,
+  normalizeCardControlsConfig,
+  readCardControls,
+} from './card-controls.mjs';
 import {
   DEFAULT_PROGRESS_EVENTS_CONFIG,
   appendProgressEvent,
@@ -163,6 +174,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   failureTriage: DEFAULT_FAILURE_TRIAGE_CONFIG,
   progressEvents: DEFAULT_PROGRESS_EVENTS_CONFIG,
   cardClaims: DEFAULT_CARD_CLAIMS_CONFIG,
+  cardControls: DEFAULT_CARD_CONTROLS_CONFIG,
   timeoutWatchdog: DEFAULT_TIMEOUT_WATCHDOG_CONFIG,
   warnWatchdog: DEFAULT_WARN_WATCHDOG_CONFIG,
   worktreeIsolation: DEFAULT_WORKTREE_ISOLATION_CONFIG,
@@ -593,6 +605,7 @@ export function loadConfig(env = process.env, argv = process.argv) {
     failureTriage: normalizeFailureTriageConfig(raw.failureTriage, env),
     progressEvents: normalizeProgressEventsConfig(raw.progressEvents, env),
     cardClaims: normalizeCardClaimsConfig(raw.cardClaims, env),
+    cardControls: normalizeCardControlsConfig(raw.cardControls, env),
     timeoutWatchdog: normalizeTimeoutWatchdogConfig(raw.timeoutWatchdog, env),
     warnWatchdog: normalizeWarnWatchdogConfig(raw.warnWatchdog, env),
     worktreeIsolation: normalizeWorktreeIsolationConfig(raw.worktreeIsolation, env, dir),
@@ -1809,6 +1822,7 @@ function pushResult(summary, result) {
 }
 
 async function tickLane(lane, state) {
+  const c = cfg();
   const queue = readLaneQueue(lane);
   const cards = Array.isArray(queue?.cards) ? queue.cards : [];
   emitStopTransitions(lane);
@@ -1862,8 +1876,36 @@ async function tickLane(lane, state) {
       }
     }
 
-    for (const card of pending) {
+    // Operator controls from the deck: manual start runs first, priority
+    // controls order the remaining pending cards; same-lane controls only.
+    // Controls are re-read before every card so a manual start/priority set
+    // while another card is running is honored for the next card.
+    const controlCfg = normalizeCardControlsConfig(c.cardControls, {});
+    let controlByCard = new Map();
+    const refreshControls = () => {
+      const controlState = readCardControls(c.dir, { now: Date.now(), config: controlCfg });
+      controlByCard = new Map();
+      for (const [cid, ctrl] of controlState.byCard) {
+        if (ctrl.lane === lane.name) controlByCard.set(cid, ctrl);
+      }
+    };
+    refreshControls();
+    const queueOrder = new Map(pending.map((c, idx) => [cardIdentity(c), idx]));
+
+    while (pending.length > 0) {
+      refreshControls();
+      pending.sort((a, b) => {
+        const ca = controlByCard.get(a.id) ?? null;
+        const cb = controlByCard.get(b.id) ?? null;
+        const rankDiff = controlRank(cb) - controlRank(ca);
+        if (rankDiff !== 0) return rankDiff;
+        if (ca && cb && ca.requestedAt !== cb.requestedAt) return ca.requestedAt.localeCompare(cb.requestedAt);
+        return (queueOrder.get(cardIdentity(a)) ?? 0) - (queueOrder.get(cardIdentity(b)) ?? 0);
+      });
+      const card = pending.shift();
       const id = cardIdentity(card);
+      const control = controlByCard.get(card.id) ?? null;
+      const manualStart = hasPendingStart(control);
       if (isStopped(lane)) {
         summary.state = 'stopped';
         summary.updated_at = now();
@@ -1872,7 +1914,8 @@ async function tickLane(lane, state) {
         writeWaiting(lane, summary.waiting, alerts);
         return;
       }
-      let waitRetry = retryWaitEntry(card, state);
+      let waitRetry = manualStart ? null : retryWaitEntry(card, state);
+      if (manualStart) clearRetry(state, card.id);
       if (waitRetry) {
         const entry = annotateWaiting(lane, state, card, {
           id: card.id,
@@ -1919,7 +1962,27 @@ async function tickLane(lane, state) {
         summary.waiting.push(entry);
         continue;
       }
-      const claimRes = tryAcquireClaim(lane, card);
+      let claimRes;
+      if (manualStart) {
+        const adopted = adoptCardClaim(c.dir, {
+          cardId: card.id,
+          fromAgent: OPERATOR_AGENT,
+          agent: card.agent || 'agent',
+          lane: lane.name,
+          pid: process.pid,
+          sessionId: null,
+          now: Date.now(),
+          config: c.cardClaims,
+        });
+        if (adopted.ok) claimRes = adopted;
+        else if (adopted.reason === 'not_holder' || adopted.reason === 'no_claim' || adopted.reason === 'lease_expired') {
+          claimRes = tryAcquireClaim(lane, card);
+        } else {
+          claimRes = adopted;
+        }
+      } else {
+        claimRes = tryAcquireClaim(lane, card);
+      }
       if (!claimRes.ok) {
         releaseFileLock(dirLock);
         releaseFileLock(laneLock);
@@ -1929,6 +1992,21 @@ async function tickLane(lane, state) {
         continue;
       }
       if (clearWaitingSince(state, id)) saveState(lane, state);
+      if (control) {
+        try {
+          consumeCardControl(c.dir, {
+            cardId: card.id,
+            lane: lane.name,
+            actor: lane.name,
+            result: 'started',
+            detail: manualStart ? 'manual_start_consumed' : 'priority_consumed',
+            now: Date.now(),
+            config: controlCfg,
+          });
+          controlByCard.delete(card.id);
+          if (manualStart) log(lane.name, `card ${card.id} manual start honored`);
+        } catch {}
+      }
       let result;
       let outcome = null;
       try {
@@ -1943,6 +2021,17 @@ async function tickLane(lane, state) {
       pushResult(summary, result);
       writeLaneQueueOutbox(lane, summary);
       if (outcome) emitProgressEvent(outcome);
+    }
+
+    // Clear controls for cards already processed or removed from the queue
+    // (stale operator requests). Waiting/blocked controls persist.
+    refreshControls();
+    for (const [cid] of [...controlByCard.entries()]) {
+      const inQueue = cards.some((c) => c && c.id === cid);
+      const stillPending = inQueue && !state.processed.includes(cid);
+      if (stillPending) continue;
+      try { clearCardControl(c.dir, { cardId: cid, lane: lane.name, now: Date.now(), config: controlCfg }); } catch {}
+      controlByCard.delete(cid);
     }
 
     const remaining = cards.filter((c) => !state.processed.includes(cardIdentity(c)));

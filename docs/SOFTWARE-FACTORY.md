@@ -1,6 +1,6 @@
 # מפעל התוכנה של מאיר — תוכנית מלאה + חתיכה ראשונה בטוחה
 
-תאריך: 01.01.2027 · סטטוס: תוכנית מאושרת-לבדיקה, F1 + שכבת התפעול (`factory/operations.mjs`) מומשו ונבדקו (29/29 בדיקות אופליין) ונכנסו ל-Git בגרסה 3.0.0. בלי שרתים, בלי רשת, בלי סודות.
+תאריך: 01.01.2027 · סטטוס: תוכנית מאושרת-לבדיקה, F1 + שכבת התפעול (`factory/operations.mjs`) + הקצאת מסלולים לניסויים (`factory/lane-allocator.mjs`) מומשו ונבדקו (38/38 בדיקות אופליין) בגרסה 3.1.0. בלי שרתים, בלי רשת, בלי סודות.
 מסמך זה הוא שכבת התיאום שמעל Agent Deck (`~/agent-deck`) — Agent Deck נשאר ה־control deck (תור, סשנים, טוקנים, הוכחת done), והמפעל מוסיף מכונות, leases, כישלון מכונה, ניתוב מודלים ותקציבים.
 
 ---
@@ -172,3 +172,36 @@ receipt שנדחה לא משנה סטטוס הכרטיס. הכרטיס נשאר 
 | חתיכת ניסוי | `safe-bench-v1`: שרשרת SHA-256 סינתטית + GPU matmul אופציונלי; Node↔Python חתימה זהה; 9/9 בדיקות אופליין |
 | חסם | כל הרשמה/חשבון חדש (Modal/Oracle/Kaggle/GCP/Azure/AWS/Lightning) ממתין לאישור מאיר; Cloudflare/R2 הקיים לא נגוע; בלי commit/push |
 | בדיקה | `cd ~/agent-deck && node --test factory/free-compute.test.mjs` exit 0 |
+
+---
+
+## 12. הקצאת מסלולים לניסויים — חתיכה ראשונה (01.01.2027, גרסה 3.1.0)
+
+**עיקרון מאיר:** כל רעיון או ניסוי נכנס מיד לעבודה במסלול, אפילו קטן; המערכת
+תומכת ב-100 מסלולים (לא 1–2); תגובה מהירה לשוק — ראשון וטוב מנצח.
+המימוש: `factory/lane-allocator.mjs` + `factory/lane-allocator.test.mjs` (9 בדיקות אופליין,
+סה"כ 38/38 ב-`factory/*.test.mjs`). אופליין, בלי רשת, בלי סודות, בלי commit/push.
+
+| יכולת | מימוש |
+|---|---|
+| **100 מסלולים** | ברירת מחדל `maxLanes = 100`: 2 מוגנים + עד 98 מסלולי ניסוי; המסלול ה-101 נדחה ב-`lane_limit_reached` והמוגנים לא מפונים. אפשר גם `maxLanes` אחר (3–500). |
+| **מסלולי עדיפות מוגנים** | `meshiv` ו-`optiflow` נרשמים תמיד כ-`protected: true`, `priority: 1000`, `reservedSlots: 1` כל אחד; אי אפשר להסיר/להנמיך אותם; הם תמיד מעל כל מסלול ניסוי (עדיפות ניסוי ≤ 100). |
+| **מקומות שמורים** | ניסויים מוגבלים ל-`maxConcurrent - reservedTotal` במקומות פעילים; המקומות השמורים נשארים פנויים תמיד ל-Meshiv ול-optiflow (ברירת מחדל: 6 סה"כ, 4 לניסויים, 2 שמורים). |
+| **כניסה מיידית** | `submit({ id, project })` — מינימלי; בלי `lane` פרויקט `meshiv`/`optiflow` מנותב למסלול המוגן, וכל פרויקט אחר יוצר אוטומטית `exp-<project>`; רעיון קטן נכנס לתור מיד. |
+| **תור** | תור לכל מסלול: מוגן קודם, עדיפות מסלול, עדיפות ניסוי, FIFO; נעילת פרויקט פעיל אחד; `maxConcurrent` לכל מסלול. |
+| **claim** | claim אטומי עם lease, fencing token ו-`sha256` בלבד (הטוקן הגולמי מוחזר פעם אחת); שער בידוד מכונה כמו core; heartbeat לא מאריך את ה-deadline. |
+| **timeout** | `timeoutMs` לכל ניסוי (ברירת מחדל 5 דק', עד 24 שעות) הוא תקציב קשיח מרגע ה-claim; `sweep()` אחרי deadline: requeue אם נשארו ניסיונות, אחרת `parked` עם `timeout_max_attempts`; completion אחרי deadline נדחה. |
+| **אימות** | `done` רק עם receipt אמיתי דרך `core.verifyProof` (זהות job/machine/lease, פקודת אימות, exit 0, זמנים, ראיות sha256, ספירות בדיקה, בלי סודות); self-report/lease שגוי/ראיה שגויה/בדיקה נכשלה/ריצה ארוכה מ-timeout נדחים והניסוי נשאר `running`. |
+| **מדידה** | `measure()` בקריאה בלבד: לפי מסלול ולפי מסלול מוגן — submitted/queued/running/done/parked, claims, requeues, timeouts, proofRejected, tokens/ms, avgWaitMs, avgCycleMs; כללי — successRate, avgWait/maxWait, avgCycle/p95/max, avgExecutionMs, throughput בחלון (ברירת מחדל שעה), שימוש ו-slots (active/protected/experiment/reserved/free). |
+| **אמינות** | קובץ state אופציונלי נכתב אטומית; raw token לא נשמר בקובץ/לוג/audit; טעינה מתעלמת מ-state פגום או שמכיל סוד; audit מוגבל ובלי סודות. |
+
+**API עיקרי:** `createLaneAllocator({ now, machines, stateFile, maxLanes, maxConcurrent, throughputWindowMs })`
+→ `ensureLane/registerLane`, `submit/enqueue`, `claim`, `heartbeat`, `sweep`, `complete`,
+`getJob`, `getLane`, `listLanes`, `listJobs`, `measure`, `snapshot`, `machines`.
+קבועים: `LANE_ALLOCATOR_VERSION`, `MAX_LANES`, `PROTECTED_LANE_DEFS`, `DEFAULT_TIMEOUT_MS`.
+
+**Done when:** `cd ~/agent-deck && node --test factory/lane-allocator.test.mjs` exit 0 (9/9)
+וניתוב מלא: `cd ~/agent-deck && node --test factory/*.test.mjs` exit 0 (38/38).
+
+**לא נכלל בכוונה בחתיכה הראשונה:** daemon/API, probe מכונות, הרצת סוכן/OpenCode,
+חיווט ה-UI של Agent Deck ל-`measure()`/`snapshot` (האובייקט מוכן לקולקטור), commit/push/פרסום.

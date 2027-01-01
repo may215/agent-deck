@@ -2,6 +2,22 @@
 
 All notable changes to **Agent Deck for OpenCode** are documented in this file.
 
+## [3.2.0] - 2027-01-01 (Self-Healing Watchdog — automatic recovery, audit and auto-actions report)
+### Added
+- **Self-healing watchdog** (`watchdog/watchdog.mjs`, new): zero-dependency service that reacts automatically to stuck cards, no work / idle runner with pending cards, runner down, collector/app down (health probe → launchctl kickstart), stale locks, empty queue (atomic refill from `work-source.json` or throttled `work-request.json`) and failures (requeue recent failed/timeout cards with retry cap; escalate repeated/budget failures to `needs-me.json`).
+- **Audit & automatic-actions report:** `watchdog-audit.jsonl` (bounded, redacted), `watchdog-report.json` + Hebrew `watchdog-report.md`, state/cooldowns in `watchdog-state.json`; CLI `--dry-run`, `--status`, `--report`, `--loop`, `--version`.
+- **Safety:** restart cooldowns + hourly cap, per-card failure retry cap, repeated-identical-failure stop, single-instance lock, Shabbat/chag pause, secret redaction, bounded logs.
+- **Docs & install:** `watchdog/README.md`, LaunchAgent template (`watchdog/launch/com.meir.agent-deck-watchdog.plist`, 60s) and `watchdog/scripts/install.sh`.
+- **Tests:** `watchdog/watchdog.test.mjs` — 18 offline tests.
+- Version bumped to `3.2.0` (`package.json`, `APP_VERSION`, HE/EN `VERSION_HISTORY`). No publish/push without approval.
+
+## [3.1.0] - 2027-01-01 (Experiment Lane Allocation — protected Meshiv/optiflow lanes, 100 lanes)
+### Added
+- **Factory experiment lane allocator** (`factory/lane-allocator.mjs`, new): every idea/experiment enters a lane immediately (id + project only); 100 lanes by default (2 protected priority lanes for Meshiv and optiflow with reserved slots + up to 98 experiment lanes auto-created); protected lanes cannot be removed/downgraded and experiment lanes can never consume their reserved slots; per-lane queue (protected first, lane/job priority, FIFO), exclusive claim lease with SHA-256-only token, hard timeout sweep (requeue or park after max attempts), proof-gated done via `core.verifyProof`, read-only per-lane/protected measurement (wait/cycle/p95/throughput/tokens/time), secret rejection and atomic optional state file.
+- **Tests:** `factory/lane-allocator.test.mjs` — 9 offline tests; `factory/*.test.mjs` 38/38 pass.
+- **Docs:** `factory/README.md`, `docs/SOFTWARE-FACTORY.md` section 12, root README capability row and highlights.
+- Version bumped to `3.1.0` (`package.json`, `APP_VERSION`, HE/EN `VERSION_HISTORY`). No publish/push without approval.
+
 ## [3.0.0] - 2026-01-01 (Agent Software Factory)
 ### Added
 - **Agent Software Factory positioning** — README tagline, keywords, FAQ and HE section present Agent Deck as an Agent Software Factory (distributed company shipping software continuously) with real capabilities documented in `factory/core.mjs` and `factory/operations.mjs`.

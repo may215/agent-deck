@@ -4,6 +4,10 @@ import type {
   AgentSession,
   BridgeHeartbeat,
   CardClaim,
+  CardControl,
+  CardControlAction,
+  CardControlAuditEvent,
+  CardControlResult,
   CardClaimHolder,
   CardClaimListener,
   CardClaimState,
@@ -13,6 +17,10 @@ import type {
   CardSummary,
   CardVerification,
   DailyTotal,
+  FactoryAuditEvent,
+  FactoryJob,
+  FactoryMachine,
+  FactorySnapshot,
   DeckAlert,
   DeckCard,
   FailureAuditSummary,
@@ -78,7 +86,10 @@ export interface CollectorSnapshot {
   progressEvents?: unknown;
   bridgeHeartbeat?: unknown;
   cardClaims?: unknown;
+  cardControls?: unknown;
+  cardControlHistory?: unknown;
   cardHistory?: unknown;
+  factory?: unknown;
 }
 
 export function isCollectorSnapshot(value: unknown): value is CollectorSnapshot {
@@ -581,6 +592,59 @@ export function mapCardSummary(value: unknown): CardSummary | null {
   };
 }
 
+export function mapCardControl(value: unknown): CardControl | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const cardId = claimStringOrNull(raw.cardId);
+  const lane = normalizeLane(raw.lane);
+  const action: CardControlAction | null = raw.action === 'start' || raw.action === 'priority' ? raw.action : null;
+  const requestedAt = claimStringOrNull(raw.requestedAt);
+  if (!cardId || !lane || !action || !requestedAt) return null;
+  const priority = action === 'priority' && typeof raw.priority === 'number' && Number.isFinite(raw.priority)
+    ? Math.min(100, Math.max(1, Math.floor(raw.priority)))
+    : null;
+  return {
+    cardId,
+    lane,
+    action,
+    priority,
+    state: raw.state === 'started' ? 'started' : 'pending',
+    requestedAt,
+    actor: claimStringOrNull(raw.actor),
+    reason: claimStringOrNull(raw.reason),
+    startedAt: claimStringOrNull(raw.startedAt),
+  };
+}
+
+export function mapCardControlAudit(value: unknown): CardControlAuditEvent[] {
+  if (!Array.isArray(value)) return [];
+  const results: CardControlResult[] = ['requested', 'denied', 'started', 'consumed'];
+  const out: CardControlAuditEvent[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const cardId = claimStringOrNull(raw.cardId);
+    const at = claimStringOrNull(raw.at);
+    const action = raw.action === 'start' || raw.action === 'priority' ? raw.action : null;
+    const result = typeof raw.result === 'string' && (results as string[]).includes(raw.result)
+      ? (raw.result as CardControlResult)
+      : null;
+    if (!cardId || !at || !action || !result) continue;
+    out.push({
+      at,
+      cardId,
+      lane: normalizeLane(raw.lane),
+      action,
+      result,
+      priority: typeof raw.priority === 'number' && Number.isFinite(raw.priority) ? Math.floor(raw.priority) : null,
+      actor: claimStringOrNull(raw.actor),
+      reason: claimStringOrNull(raw.reason),
+      detail: claimStringOrNull(raw.detail),
+    });
+  }
+  return out;
+}
+
 function mapCard(raw: Record<string, unknown>): DeckCard {
   const tokens = mapTokens(raw.tokens);
   const status = (['waiting', 'running', 'parked', 'done'].includes(String(raw.status))
@@ -624,6 +688,7 @@ function mapCard(raw: Record<string, unknown>): DeckCard {
     modelSwitches: mapModelSwitches(raw.modelSwitches),
     claim: mapCardClaim(raw.claim),
     history: mapCardHistory(raw.history),
+    control: mapCardControl(raw.control),
     ...mapCardRuntime(raw),
     ...(summary ? {summary, summaryCompact: summary.compact || null} : {}),
     ...(receipts ? {verificationReceipts: receipts} : {}),
@@ -1124,6 +1189,115 @@ export function mapBridgeHeartbeat(value: unknown): BridgeHeartbeat | null {
   };
 }
 
+function mapFactoryMachine(raw: unknown): FactoryMachine | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' && r.id.trim() ? r.id : null;
+  if (!id) return null;
+  const count = (v: unknown) => {
+    const n = finiteNumber(v);
+    return n !== null && n >= 0 ? Math.floor(n) : 0;
+  };
+  return {
+    id,
+    kind: typeof r.kind === 'string' && r.kind ? r.kind : null,
+    route: typeof r.route === 'string' && r.route ? r.route : null,
+    isolation: typeof r.isolation === 'string' && r.isolation ? r.isolation : null,
+    isolationVerified: r.isolationVerified === true,
+    eligible: r.eligible === true,
+    status: typeof r.status === 'string' && r.status ? r.status : 'unknown',
+    online: r.online === true,
+    currentJobId: typeof r.currentJobId === 'string' && r.currentJobId ? r.currentJobId : null,
+    lastSeenAt: typeof r.lastSeenAt === 'string' && r.lastSeenAt ? r.lastSeenAt : null,
+    lastHeartbeatAt: typeof r.lastHeartbeatAt === 'string' && r.lastHeartbeatAt ? r.lastHeartbeatAt : null,
+    heartbeatAgeSec: finiteNumber(r.heartbeatAgeSec),
+    lastProgress: typeof r.lastProgress === 'string' && r.lastProgress ? r.lastProgress : null,
+    lastError: typeof r.lastError === 'string' && r.lastError ? r.lastError : null,
+    doneJobs: count(r.doneJobs),
+  };
+}
+
+function mapFactoryJob(raw: unknown): FactoryJob | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' && r.id.trim() ? r.id : null;
+  if (!id) return null;
+  const count = (v: unknown) => {
+    const n = finiteNumber(v);
+    return n !== null && n >= 0 ? Math.floor(n) : 0;
+  };
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  const usageRaw = r.usage && typeof r.usage === 'object' && !Array.isArray(r.usage) ? (r.usage as Record<string, unknown>) : {};
+  return {
+    id,
+    title: text(r.title) ?? id,
+    project: text(r.project),
+    lane: text(r.lane),
+    role: text(r.role),
+    route: text(r.route) ?? 'auto',
+    routeRequested: text(r.routeRequested),
+    machineId: text(r.machineId),
+    status: text(r.status) ?? 'unknown',
+    attempts: count(r.attempts),
+    maxAttempts: count(r.maxAttempts),
+    timeBudgetMs: finiteNumber(r.timeBudgetMs),
+    queuedAt: text(r.queuedAt),
+    startedAt: text(r.startedAt),
+    heartbeatAt: text(r.heartbeatAt),
+    heartbeatAgeSec: finiteNumber(r.heartbeatAgeSec),
+    finishedAt: text(r.finishedAt),
+    parkedReason: text(r.parkedReason),
+    lastFailureReason: text(r.lastFailureReason),
+    proofVerified: r.proofVerified === true,
+    proofCommand: text(r.proofCommand),
+    usage: {tokens: count(usageRaw.tokens), ms: count(usageRaw.ms)},
+  };
+}
+
+function mapFactoryAudit(raw: unknown): FactoryAuditEvent | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  return {
+    at: text(r.at),
+    type: text(r.type),
+    jobId: text(r.jobId),
+    machineId: text(r.machineId),
+    attempt: finiteNumber(r.attempt),
+    reason: text(r.reason),
+    code: text(r.code),
+  };
+}
+
+// Null-safe mapping of the collector's opt-in factory fleet snapshot. Never
+// guesses missing machines/jobs/counts; malformed entries are dropped.
+export function mapFactorySnapshot(value: unknown): FactorySnapshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  const countsRaw = r.counts && typeof r.counts === 'object' && !Array.isArray(r.counts) ? (r.counts as Record<string, unknown>) : {};
+  const count = (v: unknown) => {
+    const n = finiteNumber(v);
+    return n !== null && n >= 0 ? Math.floor(n) : 0;
+  };
+  return {
+    fleetVersion: count(r.fleetVersion),
+    coordinatorVersion: typeof r.coordinatorVersion === 'string' && r.coordinatorVersion ? r.coordinatorVersion : null,
+    generatedAt: typeof r.generatedAt === 'string' && r.generatedAt ? r.generatedAt : null,
+    counts: {
+      jobs: count(countsRaw.jobs),
+      queued: count(countsRaw.queued),
+      running: count(countsRaw.running),
+      done: count(countsRaw.done),
+      parked: count(countsRaw.parked),
+      onlineMachines: count(countsRaw.onlineMachines),
+      activeMachines: count(countsRaw.activeMachines),
+    },
+    machines: Array.isArray(r.machines) ? r.machines.map(mapFactoryMachine).filter((m): m is FactoryMachine => Boolean(m)) : [],
+    jobs: Array.isArray(r.jobs) ? r.jobs.map(mapFactoryJob).filter((j): j is FactoryJob => Boolean(j)) : [],
+    recentAudit: Array.isArray(r.recentAudit) ? r.recentAudit.map(mapFactoryAudit).filter((a): a is FactoryAuditEvent => Boolean(a)) : [],
+  };
+}
+
 function mapSession(raw: Record<string, unknown>): AgentSession {
   const tokens = raw.tokens && typeof raw.tokens === 'object'
     ? (raw.tokens as Record<string, unknown>)
@@ -1216,10 +1390,15 @@ export function applyCollectorSnapshot(base: AgentDeckSnapshot, collector: Colle
     // Live progress log + bridge heartbeat replace any demo values entirely.
     progressEvents: mapProgressEvents(collector.progressEvents),
     bridgeHeartbeat: mapBridgeHeartbeat(collector.bridgeHeartbeat),
+    factory: mapFactorySnapshot(collector.factory),
     cardClaims: Array.isArray(collector.cardClaims)
       ? collector.cardClaims.map(mapCardClaim).filter((c): c is CardClaim => Boolean(c))
       : [],
     cardHistory: mapCardHistory(collector.cardHistory),
+    cardControls: Array.isArray(collector.cardControls)
+      ? collector.cardControls.map(mapCardControl).filter((c): c is CardControl => Boolean(c))
+      : [],
+    cardControlHistory: mapCardControlAudit(collector.cardControlHistory),
     totals: {
       today: {
         tokens: collector.totals.tokensToday,

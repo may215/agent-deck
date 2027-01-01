@@ -296,7 +296,7 @@ export function createFactory(options = {}) {
   const dailyBudgets = options.dailyBudgets ?? {}; // { tokensByProject?, tokensGlobal?, msGlobal? }
   const maxAudit = 1000;
 
-  const state = {
+  const freshState = () => ({
     version: FACTORY_VERSION,
     fenceSeq: 0,
     machines: {},
@@ -305,11 +305,29 @@ export function createFactory(options = {}) {
     audit: [],
     usageByDay: {}, // day -> { tokens, ms, byProject: { p: { tokens, ms } }, byProvider: {} }
     proofByJob: {},
-  };
+  });
 
+  function loadPersisted(file) {
+    if (!file || !existsSync(file)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || parsed.version !== FACTORY_VERSION) return null;
+      if (!parsed.machines || typeof parsed.machines !== 'object' || !parsed.jobs || typeof parsed.jobs !== 'object') return null;
+      if (!parsed.leases || typeof parsed.leases !== 'object' || !Array.isArray(parsed.audit)) return null;
+      if (!parsed.usageByDay || typeof parsed.usageByDay !== 'object' || !parsed.proofByJob || typeof parsed.proofByJob !== 'object') return null;
+      if (!Number.isFinite(parsed.fenceSeq)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  const state = loadPersisted(stateFile) ?? freshState();
+  const seenMachineIds = new Set();
   for (const raw of options.machines ?? []) {
     const m = validateMachine(raw);
-    if (state.machines[m.id]) throw new FactoryError('duplicate_machine', `duplicate machine id: ${m.id}`);
+    if (seenMachineIds.has(m.id)) throw new FactoryError('duplicate_machine', `duplicate machine id: ${m.id}`);
+    seenMachineIds.add(m.id);
     state.machines[m.id] = m;
   }
 
@@ -347,10 +365,14 @@ export function createFactory(options = {}) {
       tokenBudget: rawJob.tokenBudget,
       timeBudgetMs: rawJob.timeBudgetMs,
       maxAttempts: Number.isFinite(rawJob.maxAttempts) ? rawJob.maxAttempts : 2,
+      route: rawJob.route ?? 'auto',
       createdAt: now,
       payload: rawJob.payload ?? null,
     };
     if (!SAFE_JOB_RE.test(String(job.id ?? ''))) throw new FactoryError('invalid_job', 'job id must be a safe id');
+    if (typeof job.route !== 'string' || (job.route !== 'auto' && !SAFE_ID_RE.test(job.route))) {
+      throw new FactoryError('invalid_job', 'route must be auto or a safe machine id');
+    }
     if (!SAFE_ID_RE.test(String(job.project ?? ''))) throw new FactoryError('invalid_job', 'project must be a safe id');
     if (!ROLES.has(job.role)) throw new FactoryError('invalid_job', `unknown role: ${job.role}`);
     if (!Number.isFinite(job.tokenBudget) || job.tokenBudget <= 0) throw new FactoryError('invalid_job', 'tokenBudget must be > 0');
@@ -365,6 +387,10 @@ export function createFactory(options = {}) {
       attempts: 0,
       leaseTokenHash: null,
       leaseHolder: null,
+      lastMachineId: null,
+      lastClaimedAt: null,
+      finishedAt: null,
+      lastFailureReason: null,
       leasesExpired: 0,
       usage: { tokens: 0, ms: 0, providerId: null },
       parkedReason: null,
@@ -404,6 +430,7 @@ export function createFactory(options = {}) {
     const activeJobs = new Set(Object.keys(state.leases));
     const candidates = Object.values(state.jobs)
       .filter((j) => j.status === 'queued' && !activeJobs.has(j.id) && !activeProjects.has(j.project))
+      .filter((j) => !j.route || j.route === 'auto' || j.route === m.id)
       .filter((j) => m.roles.includes(j.role) || m.roles.includes(j.taskClass))
       .filter((j) => dailyBudgetAllows(j, at))
       .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
@@ -425,6 +452,8 @@ export function createFactory(options = {}) {
     job.attempts = lease.attempt;
     job.leaseTokenHash = lease.tokenHash;
     job.leaseHolder = m.id;
+    job.lastMachineId = m.id;
+    job.lastClaimedAt = at;
     state.leases[job.id] = lease;
     audit('job_claimed', { jobId: job.id, machineId: m.id, fence: lease.fence, attempt: lease.attempt });
     persist();
@@ -467,26 +496,70 @@ export function createFactory(options = {}) {
   function sweep(at = clock()) {
     const results = [];
     for (const [jobId, lease] of Object.entries(state.leases)) {
-      if (at <= lease.expiresAt) continue;
       const job = state.jobs[jobId];
+      const leaseExpired = at > lease.expiresAt;
+      const timedOut = !leaseExpired && at - lease.claimedAt > job.timeBudgetMs;
+      if (!leaseExpired && !timedOut) continue;
       delete state.leases[jobId];
       job.leaseTokenHash = null;
       job.leaseHolder = null;
       job.leasesExpired += 1;
+      job.lastMachineId = lease.holder;
+      job.lastFailureReason = timedOut ? 'timeout' : 'lease_expired';
+      const kind = timedOut ? 'timeout' : 'lease_expired';
+      const suffix = timedOut ? 'timeout' : 'lease_expired';
       if (job.attempts < job.maxAttempts) {
         job.status = 'queued';
         job.parkedReason = null;
-        audit('lease_expired_requeued', { jobId, machineId: lease.holder, attempt: lease.attempt });
-        results.push({ jobId, action: 'requeued', attempt: lease.attempt });
+        job.finishedAt = null;
+        audit(`${suffix}_requeued`, { jobId, machineId: lease.holder, attempt: lease.attempt });
+        results.push(timedOut
+          ? { jobId, action: 'requeued', attempt: lease.attempt, reason: kind }
+          : { jobId, action: 'requeued', attempt: lease.attempt });
       } else {
         job.status = 'parked';
-        job.parkedReason = 'lease_expired_max_attempts';
-        audit('lease_expired_parked', { jobId, machineId: lease.holder, attempt: lease.attempt });
-        results.push({ jobId, action: 'parked', attempt: lease.attempt });
+        job.parkedReason = `${suffix}_max_attempts`;
+        job.finishedAt = at;
+        audit(`${suffix}_parked`, { jobId, machineId: lease.holder, attempt: lease.attempt });
+        results.push(timedOut
+          ? { jobId, action: 'parked', attempt: lease.attempt, reason: kind }
+          : { jobId, action: 'parked', attempt: lease.attempt });
       }
     }
     if (results.length > 0) persist();
     return results;
+  }
+
+  /**
+   * Worker-reported failure (verification failed / worker timeout / crash).
+   * Releases the lease and returns the job to the queue while attempts remain,
+   * otherwise parks it with a reason. No infinite retry loop.
+   */
+  function fail(machineId, jobId, leaseToken, reason = 'worker_failed', at = clock()) {
+    const check = activeLease(jobId, machineId, leaseToken);
+    if (!check.ok) return check;
+    if (at > check.lease.expiresAt) return { ok: false, code: 'lease_expired' };
+    const job = state.jobs[jobId];
+    const safeReason = redact(reason).slice(0, 120) || 'worker_failed';
+    delete state.leases[jobId];
+    job.leaseTokenHash = null;
+    job.leaseHolder = null;
+    job.lastMachineId = machineId;
+    job.lastFailureReason = safeReason;
+    if (job.attempts < job.maxAttempts) {
+      job.status = 'queued';
+      job.parkedReason = null;
+      job.finishedAt = null;
+      audit('job_failed_requeued', { jobId, machineId, reason: safeReason, attempt: job.attempts });
+      persist();
+      return { ok: true, status: 'queued', reason: safeReason, attempts: job.attempts, maxAttempts: job.maxAttempts };
+    }
+    job.status = 'parked';
+    job.parkedReason = `failure_max_attempts:${safeReason}`;
+    job.finishedAt = at;
+    audit('job_failed_parked', { jobId, machineId, reason: safeReason, attempt: job.attempts });
+    persist();
+    return { ok: true, status: 'parked', reason: safeReason, attempts: job.attempts, maxAttempts: job.maxAttempts };
   }
 
   /**
@@ -535,6 +608,7 @@ export function createFactory(options = {}) {
     delete state.leases[jobId];
     job.leaseTokenHash = null;
     job.leaseHolder = null;
+    job.lastMachineId = machineId;
     job.proof = {
       command: proof.command,
       exitCode: proof.exitCode,
@@ -545,12 +619,14 @@ export function createFactory(options = {}) {
     if (overJob || overDaily) {
       job.status = 'parked';
       job.parkedReason = overJob ? 'budget_exceeded' : 'daily_budget_exceeded';
+      job.finishedAt = at;
       audit('job_parked_budget', { jobId, machineId, tokens, ms, reason: job.parkedReason });
       persist();
       return { ok: true, status: 'parked', parkedReason: job.parkedReason, job: publicJob(jobId) };
     }
     job.status = 'done';
     job.parkedReason = null;
+    job.finishedAt = at;
     audit('job_done', { jobId, machineId, tokens, ms, providerId });
     persist();
     return { ok: true, status: 'done', job: publicJob(jobId) };
@@ -581,6 +657,7 @@ export function createFactory(options = {}) {
     claim,
     heartbeat,
     sweep,
+    fail,
     complete,
     getJob,
     snapshot,

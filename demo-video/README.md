@@ -29,6 +29,18 @@ node scripts/build.mjs      # ffmpeg composite, captions, audio, poster, metadat
 ```
 `scripts/record.mjs` uses Chrome headless with GPU and captures native 1080×1920 frames from a 432×768 viewport at deviceScaleFactor 2.5, timestamped from the take log; the Demo mode toggle is enabled after live data settles, guarded, and pre-warms lazy screens before recording.
 
+## README screenshots & queue-flow animation (English, demo-only)
+
+The README screenshots and the queue-flow GIF/MP4 are captured from Agent Deck's built-in Demo mode only (English UI, light Liquid Glass theme, fictional `demo-crm` / `demo-billing` data). The scripts guard that demo data is active and fail if real project names appear.
+
+```bash
+# Agent Deck must be running (default base URL http://127.0.0.1:4322; pass another URL as argv[2])
+node scripts/capture-screenshots.mjs [baseUrl]  # 10 screens + 3 detail views -> docs/screenshots/*-light.png
+node scripts/capture-queue-flow.mjs [baseUrl]   # deterministic 4-phase queue cycle -> docs/screenshots/queue-flow.{gif,mp4,srt}
+```
+
+`capture-screenshots.mjs` writes English full-page screenshots of every screen (Overview, Queue Board, Sessions, Needs-Me Inbox, Replay & Ops, Tokens & Cost, Reports, Metrics & Graphs, Control & MCP, Settings) plus detail shots (queue card drawer, session context composition, control confirmation modal). `capture-queue-flow.mjs` records 4 demo phases (2.6s each, 8fps) from the Queue Board and encodes a looping GIF, an H.264 MP4 and English SRT captions with `ffmpeg`.
+
 ## Notes
 - The originally referenced `workspace/your_files/opencode-agents-dashboard/short-video-script.md` was not present; the script was adapted from `app/docs/LAUNCH_PACK.md`'s 45-second storyboard and the explicit request.
 - Version bump and changelog: `v2.5.0` in root `CHANGELOG.md`, `app/CHANGELOG.md`, `app/src/config/version.ts`, `app/package.json`.

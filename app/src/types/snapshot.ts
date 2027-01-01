@@ -307,6 +307,34 @@ export interface CardChangesSummary {
   readOnlyVerified: true;
 }
 
+export type CardControlAction = 'start' | 'priority';
+export type CardControlState = 'pending' | 'started';
+export type CardControlResult = 'requested' | 'denied' | 'started' | 'consumed';
+
+export interface CardControl {
+  cardId: string;
+  lane: LaneId;
+  action: CardControlAction;
+  priority: number | null;
+  state: CardControlState;
+  requestedAt: string;
+  actor: string | null;
+  reason: string | null;
+  startedAt: string | null;
+}
+
+export interface CardControlAuditEvent {
+  at: string;
+  cardId: string;
+  lane: LaneId | null;
+  action: CardControlAction;
+  result: CardControlResult;
+  priority: number | null;
+  actor: string | null;
+  reason: string | null;
+  detail: string | null;
+}
+
 export interface DeckCard {
   id: string;
   title: string;
@@ -335,6 +363,8 @@ export interface DeckCard {
   modelSwitches?: ModelSwitchEvent[] | null;
   claim?: CardClaim | null;
   history?: CardHistoryEvent[];
+  // Operator control requested from the deck (manual start / priority).
+  control?: CardControl | null;
   // Additive heartbeat/timeout/attempt runtime metadata from the collector.
   heartbeatAt?: string | null;
   lastProgressAt?: string | null;
@@ -784,6 +814,77 @@ export interface SnapshotHealth {
   checks?: ConfigHealthCheck[];
 }
 
+export interface FactoryMachine {
+  id: string;
+  kind: string | null;
+  route: string | null;
+  isolation: string | null;
+  isolationVerified: boolean;
+  eligible: boolean;
+  status: string;
+  online: boolean;
+  currentJobId: string | null;
+  lastSeenAt: string | null;
+  lastHeartbeatAt: string | null;
+  heartbeatAgeSec: number | null;
+  lastProgress: string | null;
+  lastError: string | null;
+  doneJobs: number;
+}
+
+export interface FactoryJob {
+  id: string;
+  title: string;
+  project: string | null;
+  lane: string | null;
+  role: string | null;
+  route: string;
+  routeRequested: string | null;
+  machineId: string | null;
+  status: string;
+  attempts: number;
+  maxAttempts: number;
+  timeBudgetMs: number | null;
+  queuedAt: string | null;
+  startedAt: string | null;
+  heartbeatAt: string | null;
+  heartbeatAgeSec: number | null;
+  finishedAt: string | null;
+  parkedReason: string | null;
+  lastFailureReason: string | null;
+  proofVerified: boolean;
+  proofCommand: string | null;
+  usage: {tokens: number; ms: number};
+}
+
+export interface FactoryAuditEvent {
+  at: string | null;
+  type: string | null;
+  jobId: string | null;
+  machineId: string | null;
+  attempt: number | null;
+  reason: string | null;
+  code: string | null;
+}
+
+export interface FactorySnapshot {
+  fleetVersion: number;
+  coordinatorVersion: string | null;
+  generatedAt: string | null;
+  counts: {
+    jobs: number;
+    queued: number;
+    running: number;
+    done: number;
+    parked: number;
+    onlineMachines: number;
+    activeMachines: number;
+  };
+  machines: FactoryMachine[];
+  jobs: FactoryJob[];
+  recentAudit: FactoryAuditEvent[];
+}
+
 export interface AgentDeckSnapshot {
   health: SnapshotHealth;
   queueCounts: QueueCounts;
@@ -811,4 +912,7 @@ export interface AgentDeckSnapshot {
   bridgeHeartbeat?: BridgeHeartbeat | null;
   cardClaims?: CardClaim[];
   cardHistory?: CardHistoryEvent[];
+  cardControls?: CardControl[];
+  cardControlHistory?: CardControlAuditEvent[];
+  factory?: FactorySnapshot | null;
 }

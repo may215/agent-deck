@@ -70,7 +70,7 @@ test('collector attaches active/expired claims with holder, listeners and timest
     ];
     await writeFile(join(dir, CARD_HISTORY_FILE), lines.map((l) => JSON.stringify(l)).join('\n') + '\nnot-json\n' + JSON.stringify({ at: iso(0), cardId: 'c-active', type: 'bogus' }) + '\n');
 
-    assert.equal(COLLECTOR_VERSION, '1.5.0');
+    assert.equal(COLLECTOR_VERSION, '1.7.0');
     const snap = await collectSnapshot({ queueDir: dir, now: new Date(NOW), statusFile: null });
     const active = snap.queue.cards.find((c) => c.id === 'c-active');
     assert.equal(active.claim.cardId, 'c-active');

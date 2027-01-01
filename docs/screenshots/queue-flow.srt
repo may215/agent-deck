@@ -1,0 +1,15 @@
+1
+00:00:00,000 --> 00:00:02,000
+Demo queue: Widget position choice is running, next cards are waiting
+
+2
+00:00:02,000 --> 00:00:05,000
+Demo queue: Widget position choice finishes verified; invoice card starts running
+
+3
+00:00:05,000 --> 00:00:07,000
+Demo queue: verified card moves to Done; running card keeps updating
+
+4
+00:00:07,000 --> 00:00:10,000
+Demo queue: Debounce customer search filter moves to Parked; cycle repeats

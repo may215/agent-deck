@@ -51,7 +51,7 @@ function summaryFixture({ status = 'verified', receipts = [], failed = 0, passed
 }
 
 test('collector trusts structured verification receipts over agent prose and maps compact summary', async () => {
-  assert.equal(COLLECTOR_VERSION, '1.5.0');
+  assert.equal(COLLECTOR_VERSION, '1.7.0');
   const dir = await mkdtemp(join(tmpdir(), 'agent-deck-summary-collector-'));
   try {
     await mkdir(join(dir, 'reports'), { recursive: true });

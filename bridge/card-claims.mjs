@@ -520,6 +520,62 @@ export function acquireCardClaim(dir, {
   return res.ok ? res.value : { ok: false, reason: 'claim_busy', holder: null, claim: null };
 }
 
+// Transfers an operator-held claim (created by the deck manual-start flow)
+// to the runner that is about to start the card. Only succeeds for a live
+// claim held by `fromAgent`; rotates the lease token and records history.
+export function adoptCardClaim(dir, {
+  cardId,
+  fromAgent = 'deck-operator',
+  agent = 'bridge',
+  lane = 'main',
+  pid = process.pid,
+  sessionId = null,
+  now = Date.now(),
+  config = DEFAULT_CARD_CLAIMS_CONFIG,
+} = {}) {
+  const cfg = normalizeCardClaimsConfig(config, {});
+  if (!cfg.enabled) return { ok: true, disabled: true, token: null, claim: null };
+  const id = cleanId(cardId, 120);
+  if (!id) return { ok: false, reason: 'invalid_card_id', holder: null, claim: null };
+  const holder = sanitizeHolder({ agent, lane, pid, sessionId });
+  const nowMs = toMs(now);
+  const res = withClaimsLock(dir, () => {
+    const store = readClaimsStore(dir);
+    const claim = store.claims[id];
+    if (!claim) return { ok: false, reason: 'no_claim', holder: null, claim: null };
+    const nowIso = new Date(nowMs).toISOString();
+    if (Date.parse(claim.expiresAt) <= nowMs) {
+      delete store.claims[id];
+      writeClaimsStore(dir, store);
+      appendHistoryUnlocked(dir, {
+        at: nowIso, cardId: id, lane: claim.holder.lane, type: 'claim_expired',
+        actor: 'watcher', holder: claim.holder, detail: 'lease_expired',
+      }, cfg);
+      return { ok: false, reason: 'lease_expired', holder: claim.holder, claim: null };
+    }
+    if (claim.holder?.agent !== fromAgent) {
+      return { ok: false, reason: 'not_holder', holder: claim.holder, claim: publicCardClaim(claim, nowMs) };
+    }
+    const token = randomBytes(16).toString('hex');
+    const previous = claim.holder;
+    claim.holder = holder;
+    claim.tokenHash = tokenHash(token);
+    claim.heartbeatAt = nowIso;
+    claim.expiresAt = new Date(nowMs + cfg.leaseMs).toISOString();
+    claim.renewals = 0;
+    claim.listeners = [];
+    store.claims[id] = claim;
+    writeClaimsStore(dir, store);
+    appendHistoryUnlocked(dir, {
+      at: nowIso, cardId: id, lane: holder.lane, type: 'claim_acquired',
+      actor: holder.agent, holder, from: previous.lane, to: holder.lane,
+      detail: 'manual_start_handoff',
+    }, cfg);
+    return { ok: true, token, claim: publicCardClaim(claim, nowMs) };
+  });
+  return res.ok ? res.value : { ok: false, reason: 'claim_busy', holder: null, claim: null };
+}
+
 export function renewCardClaim(dir, {
   cardId,
   token,

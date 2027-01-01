@@ -3,7 +3,7 @@
 # Agent Deck
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-4f46e5.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0-6366f1.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.2.0-6366f1.svg)](CHANGELOG.md)
 [![Agent Software Factory](https://img.shields.io/badge/Agent%20Software%20Factory-distributed%20%C2%B7%20verified-4f46e5.svg)](docs/SOFTWARE-FACTORY.md)
 [![Tests](https://img.shields.io/badge/tests-everything%20covered-22c55e.svg)](docs/testing.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg?logo=node.js&logoColor=white)](docs/install.md)
@@ -23,47 +23,79 @@ Agent Deck shows what your coding agents are actually doing, in real time: which
 
 ## Screenshots
 
-All screenshots are captured from Agent Deck's built-in Demo mode with fictional data only (Hebrew RTL, light Liquid Glass theme). No real queue, session, token, or personal data is shown.
+All screenshots and the queue-flow animation are captured from Agent Deck's built-in Demo mode with fictional data only (English UI, light Liquid Glass theme). Every project, card, session, token count and cost is demo data (`demo-crm`, `demo-billing`); no real queue, session, token, or personal data is shown.
 
-### Overview — סקירה
-Host health, the running card, queue totals, alerts and the agent communication map.
+### Overview
+Host health, the running card, queue totals, active alerts and the agent communication map with information-transfer animation.
 
-![Overview screen in Hebrew, light theme, fictional demo data](docs/screenshots/overview-light.png)
+![Overview screen in English, light theme, fictional demo data](docs/screenshots/overview-light.png)
 
-### Queue — תור משימות
-Waiting, running, parked and done cards with budgets, stop conditions and filters.
+### Queue board
+Waiting, running, parked (needs decision), done and failed columns with lane colors, claim monitor, budgets, stop conditions, search and filters.
 
-![Queue board in Hebrew, light theme, fictional demo data](docs/screenshots/queue-light.png)
+![Queue board in English, light theme, fictional demo data](docs/screenshots/queue-light.png)
 
-### Sessions — סשנים וסוכנים
-Session and subagent tree, context fill, tool calls and per-agent model and tokens.
+### Queue flow animation
+Animated queue flow recorded from the built-in deterministic demo cycle: a running card finishes verified and moves to Done while the next waiting card starts running, then another card moves to Parked and the cycle repeats. Cards visibly glide between columns as counts and totals update.
 
-![Sessions and agents in Hebrew, light theme, fictional demo data](docs/screenshots/sessions-light.png)
+![Queue flow animation in English, demo cards moving from Waiting to Running to Done and Parked](docs/screenshots/queue-flow.gif)
 
-### Tokens — טוקנים ועלות
-Token totals by card, agent and model, cache hit rate, budgets, burn rate and export.
+Video and captions (same clip, demo-only): [`docs/screenshots/queue-flow.mp4`](docs/screenshots/queue-flow.mp4) · [`docs/screenshots/queue-flow.srt`](docs/screenshots/queue-flow.srt).
 
-![Tokens and cost in Hebrew, light theme, fictional demo data](docs/screenshots/tokens-light.png)
+### Queue card details
+Read-only card drawer with project, agent and model, claim and history panel, last activity, stop condition, time/token budgets and token breakdown.
 
-### Reports — דוחות ואימות
-Claimed vs verified completion, mismatch queue and the evidence checklist.
+![Queue card detail drawer in English, light theme, fictional demo data](docs/screenshots/queue-detail-light.png)
 
-![Reports and verification in Hebrew, light theme, fictional demo data](docs/screenshots/reports-light.png)
+### Sessions & subagents
+Session tree, agent communication map, execution waterfall and per-agent model, token and cost breakdown.
 
-### Needs me — דורש טיפול
-Open permission prompts, questions, errors, stuck cards and quota warnings in one inbox.
+![Sessions and agents in English, light theme, fictional demo data](docs/screenshots/sessions-light.png)
 
-![Needs-me inbox in Hebrew, light theme, fictional demo data](docs/screenshots/needs-me-light.png)
+### Session context composition
+Session detail drawer with context warning above 80%, context composition by history/files/tools/system, top context files and compaction forecast.
 
-### Metrics — מדדים וגרפים
-Throughput, cycle time, success rate, token trends and activity heatmap.
+![Session context composition drawer in English, light theme, fictional demo data](docs/screenshots/sessions-detail-light.png)
 
-![Metrics and graphs in Hebrew, light theme, fictional demo data](docs/screenshots/metrics-light.png)
+### Needs-me inbox
+Open permission prompts, questions, errors, stuck cards and quota burn-down warnings collected in one inbox, oldest first.
 
-### Settings — הגדרות
+![Needs-me inbox in English, light theme, fictional demo data](docs/screenshots/needs-me-light.png)
+
+### Replay & Ops
+Overnight report, snapshot store, stored snapshot timeline scrubber, session comparison and interactive trace replay timeline.
+
+![Replay and Ops screen in English, light theme, fictional demo data](docs/screenshots/history-light.png)
+
+### Tokens & cost
+Token totals by card, agent, model and project, cache hit rate, budgets, burn rate, 7-day trend and CSV/JSON export.
+
+![Tokens and cost in English, light theme, fictional demo data](docs/screenshots/tokens-light.png)
+
+### Reports & verification
+Claimed vs verified completion, mismatch queue oldest-first, verification rate and the evidence audit ledger.
+
+![Reports and verification in English, light theme, fictional demo data](docs/screenshots/reports-light.png)
+
+### Metrics & graphs
+Throughput, cycle time, success rate, token trends, period comparison and activity heatmap with table/export fallbacks.
+
+![Metrics and graphs in English, light theme, fictional demo data](docs/screenshots/metrics-light.png)
+
+### Control & MCP
+v2 control gate, queue cards with permission/stop actions and the read-only MCP server panel with deterministic queries.
+
+![Control and MCP screen in English, light theme, fictional demo data](docs/screenshots/control-light.png)
+
+### Control confirmation modal
+Every armed v2 control action requires an explicit audit reason in a confirmation modal before it is applied to demo state and appended to the audit log.
+
+![Control confirmation modal in English, light theme, fictional demo data](docs/screenshots/control-confirm-light.png)
+
+### Settings
 Language, light/dark palettes, fonts, alerts, quotas, messaging routes and collector health.
 
-![Settings in Hebrew, light theme, fictional demo data](docs/screenshots/settings-light.png)
+![Settings in English, light theme, fictional demo data](docs/screenshots/settings-light.png)
 
 ## Why
 
@@ -105,7 +137,7 @@ Coding agents work blind spots into your day: a queue sits empty for hours, a st
 
 ## Agent Software Factory
 
-Agent Deck is the control deck of an **Agent Software Factory**: a distributed company that produces software continuously. The factory capabilities live in real zero-dependency Node.js modules in [`factory/`](factory/README.md), run completely offline, reject secrets, and are covered by deterministic tests (`node --test factory/*.test.mjs` — 29 tests). See [`docs/SOFTWARE-FACTORY.md`](docs/SOFTWARE-FACTORY.md) for the architecture and machine plan.
+Agent Deck is the control deck of an **Agent Software Factory**: a distributed company that produces software continuously. The factory capabilities live in real zero-dependency Node.js modules in [`factory/`](factory/README.md), run completely offline, reject secrets, and are covered by deterministic tests (`node --test factory/*.test.mjs` — 38 tests). See [`docs/SOFTWARE-FACTORY.md`](docs/SOFTWARE-FACTORY.md) for the architecture and machine plan.
 
 | Capability | What exists in code | Where |
 |---|---|---|
@@ -115,6 +147,8 @@ Agent Deck is the control deck of an **Agent Software Factory**: a distributed c
 | **Queues** | Priority + FIFO queue, exclusive claim, lease heartbeat/renewal, crash recovery, retry attempts, manual stop/park states | `factory/core.mjs` |
 | **Verification** | Proof gate: `done` only from a real verification receipt (command allowlist, matching lease/job/host, exit 0, timestamps, evidence paths + SHA-256, pass/fail counts, no secrets); self-reported done is rejected | `factory/core.mjs` (`verifyProof`) |
 | **Lanes / hosts** | Machine registry with isolation levels and gate (no work before verified isolation), lane-aware jobs, host liveness from heartbeats/activity, distribution and active-lane summary | `factory/core.mjs`, `factory/operations.mjs` |
+| **Experiment lane allocation** | Every idea/experiment enters a lane immediately (even tiny); **100 lanes** by default — 2 protected priority lanes for Meshiv and optiflow with reserved slots + up to 98 experiment lanes auto-created; protected lanes cannot be downgraded and experiments can never take their slots; per-lane queue (protected first, priority, FIFO), exclusive claim lease with token hash, hard timeout (heartbeats cannot extend; sweep requeues or parks), proof-gated `done`, read-only per-lane + protected-lane measurement (wait/cycle/p95/throughput/tokens/time) | `factory/lane-allocator.mjs`, `factory/lane-allocator.test.mjs` |
+| **Self-healing watchdog** | Automatic recovery for stuck cards, idle runner with pending work, runner/collector/app down, stale locks, empty queue (atomic refill or work request) and failures (retry cap, repeated/budget escalation to needs-me); Shabbat/chag aware; redacted audit log + automatic-actions report (JSON + Hebrew Markdown), restart cooldowns + hourly cap, single-instance lock, LaunchAgent template | `watchdog/watchdog.mjs`, `watchdog/watchdog.test.mjs`, `watchdog/README.md` |
 | **Decision inbox** | Persistent human-decision queue (`request`, `resolve`, `list`, `snapshot`) with project/lane/job link, kinds, options, dedupe of open requests, resolved timestamp/note, bounded history, secret rejection | `factory/operations.mjs` (`createDecisionInbox`) |
 | **Company brain** | Persistent, bounded, searchable knowledge store for decisions/lessons/playbooks/architecture/facts with projects, tags, sources, scored recall, dedupe, redaction and corrupt-file tolerance | `factory/operations.mjs` (`createCompanyBrain`) |
 
@@ -230,8 +264,10 @@ Every fix and addition is committed, documented here and in [CHANGELOG.md](CHANG
 - **Two-lane queues** with lane badges, per-lane + global STOP, and a **Failed column** with reason chips and retry status; failures auto-classify, split and requeue, or park to needs-me.
 - **Model distribution** across providers, **N lanes** by config, **multi-host** collectors, optional **dispatcher** across Mac/VPS/Oracle, and **project isolation** between lanes.
 - **Card version tagging** so stale or superseded cards can be archived safely.
+- **Self-healing watchdog (v3.2.0)** — Meir does not need to supervise: automatic recovery for stuck cards, no work, runner/collector/app down, stale locks, empty queue and failures with retry caps, redacted audit log, automatic-actions report and Hebrew Markdown summary (`watchdog/watchdog.mjs`, 18 offline tests, LaunchAgent template).
+- **Experiment lane allocation (v3.1.0)** — protected priority lanes for Meshiv and optiflow (`reservedSlots`), 100-lane capacity with auto-created experiment lanes, immediate entry for tiny ideas, queue, exclusive claim, hard timeout sweep, proof-gated done and per-lane/protected measurement (`factory/lane-allocator.mjs`, 9 new offline tests; 38 factory tests total).
 - **Agent Software Factory (v3.0.0)** — real tested factory modules for distribution, observability, error handling, queues, verification, lanes/hosts, decision inbox and company brain (`factory/core.mjs`, `factory/operations.mjs`, 29 offline tests).
-- Full capabilities list above; section screenshots in `docs/screenshots/`; sanitized queue-runner (bridge) included in the repo with env-based config.
+- Full capabilities list above; English demo-only screenshots of every screen plus detail views and the queue-flow animation (GIF/MP4/SRT) in `docs/screenshots/`; sanitized queue-runner (bridge) included in the repo with env-based config.
 
 ---
 

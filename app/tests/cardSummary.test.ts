@@ -182,5 +182,5 @@ test('card summary panel renders git truth, receipts, overlaps and watchdog warn
   assert.equal(legacyHtml.includes('data-card-summary'), false);
 
   // Version bump documented.
-  assert.equal(APP_VERSION, '3.0.0');
+  assert.equal(APP_VERSION, '3.2.0');
 });

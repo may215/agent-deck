@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.0.0';
+export const APP_VERSION = '3.2.0';
 export const APP_NAME = 'Agent Deck for OpenCode';
 export const APP_STAGE = 7;
 export const TOTAL_STAGES = 7;
@@ -13,6 +13,24 @@ export interface VersionReleaseNote {
 }
 
 export const VERSION_HISTORY: VersionReleaseNote[] = [
+  {
+    version: '3.2.0',
+    stage: 7,
+    date: '2027-01-01',
+    summaryEn:
+      'Self-healing watchdog (`v3.2.0`) — Meir does not need to supervise. A new zero-dependency service (`watchdog/watchdog.mjs`, 18 offline tests) automatically reacts to stuck cards, no work/idle runner with pending cards, runner/collector/app down, stale locks, empty queue and failures: restart hung or down runner with cooldown + hourly cap, restart collector/app via launchctl kickstart, remove dead-pid locks, kick idle runners, refill empty queues atomically from a work source or write a throttled work request, requeue recent failed/timeout cards up to a retry cap and escalate repeated or budget failures to needs-me. Every automatic action goes to a bounded redacted audit log (`watchdog-audit.jsonl`) and an automatic-actions report (`watchdog-report.json` + Hebrew Markdown), respects Shabbat/chag via the existing guard, supports `--dry-run`, `--status`, `--report`, a single-instance lock and a LaunchAgent template. README, CHANGELOG and watchdog docs updated; no push/merge without approval.',
+    summaryHe:
+      'watchdog מרפא עצמו (`v3.2.0`) — מאיר לא צריך להשגיח. שירות חדש ללא תלויות (`watchdog/watchdog.mjs`, 18 בדיקות אופליין) מגיב אוטומטית לכרטיס תקוע, אין עבודה/runner פנוי עם כרטיסים ממתינים, runner/collector/app למטה, נעילות ישנות, תור ריק וכשלים: הפעלה מחדש של runner תקוע/למטה עם צינון ומכסה שעתית, הפעלת collector/app דרך launchctl kickstart, ניקוי נעילות של תהליכים מתים, דחיפת runner פנוי, מילוי תור ריק ממקור עבודה או כתיבת בקשת עבודה עם צינון, החזרת כרטיסים שנכשלו/פסק זמן לניסיון חוזר עד מכסה וחניה של כשלים חוזרים/תקציב ל-needs-me. כל פעולה אוטומטית נרשמת ביומן audit מוגבל ומסונן (`watchdog-audit.jsonl`) ובדוח פעולות אוטומטיות (`watchdog-report.json` + Markdown בעברית), מכבד שבת/חג דרך ה-guard הקיים, עם `--dry-run`, `--status`, `--report`, נעילה חד-מופעית ותבנית LaunchAgent. README, CHANGELOG ותיעוד watchdog עודכנו; בלי push/merge בלי אישור.',
+  },
+  {
+    version: '3.1.0',
+    stage: 7,
+    date: '2027-01-01',
+    summaryEn:
+      'Experiment lane allocation first slice (`v3.1.0`): every idea or experiment enters a lane immediately, even tiny ones; the system supports 100 lanes (not 1–2). Two protected priority lanes for Meshiv and optiflow hold reserved slots that experiment lanes can never consume, protected lanes cannot be removed or downgraded and always outrank experiments. Features: per-lane queue (protected first, lane/job priority, FIFO), exclusive claim lease with SHA-256-only token, hard timeout that heartbeats cannot extend (sweep requeues or parks after max attempts), proof-gated done reusing the verification receipt gate, and read-only per-lane/protected-lane measurement (wait/cycle/p95/throughput/tokens/time). Offline `factory/lane-allocator.mjs`, 9 new tests (38 factory tests total), docs updated; no publish without approval.',
+    summaryHe:
+      'הקצאת מסלולים לניסויים — חתיכה ראשונה (`v3.1.0`): כל רעיון או ניסוי נכנס מיד לעבודה במסלול, אפילו קטן; המערכת תומכת ב-100 מסלולים (לא 1–2). שני מסלולי עדיפות מוגנים ל-Meshiv ול-optiflow מחזיקים מקומות שמורים שניסויים לא יכולים לצרוך; אי אפשר להסיר או להנמיך את המסלולים המוגנים והם תמיד מעל ניסויים. כולל: תור לכל מסלול (מוגן קודם, עדיפות מסלול/ניסוי, FIFO), claim בלעדי עם lease ואסימון כ-SHA-256 בלבד, timeout קשיח שדופק heartbeat לא מאריך (sweep מחזיר לתור או חונה אחרי מקסימום ניסיונות), done רק עם receipt אימות אמיתי, ומדידה בקריאה בלבד לפי מסלול ולפי מסלולים מוגנים (המתנה/מחזור/p95/תפוקה/טוקנים/זמן). מודול אופליין `factory/lane-allocator.mjs`, 9 בדיקות חדשות (38 בדיקות מפעל סה״כ), תיעוד מעודכן; בלי פרסום בלי אישור.',
+  },
   {
     version: '3.0.0',
     stage: 7,

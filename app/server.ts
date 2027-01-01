@@ -202,6 +202,29 @@ async function startServer() {
       if (!res.writableEnded && !res.destroyed) res.end();
     }
   });
+  // Operator card control proxy: POST /api/cards/:id/control -> collector.
+  // Forwards the JSON body once (no retry - mutations must not duplicate) and
+  // relays the collector status/body unchanged.
+  app.post('/api/cards/:id/control', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const id = encodeURIComponent(String(req.params.id ?? ''));
+    try {
+      const upstream = await fetch(`${COLLECTOR_URL}/api/cards/${id}/control`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...optionalAuthHeader(req),
+        },
+        body: JSON.stringify(req.body ?? {}),
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+      const body = await upstream.json().catch(() => ({error: 'invalid collector response'}));
+      res.status(upstream.status).json(body);
+    } catch {
+      res.status(502).json({ok: false, error: 'collector unreachable', retryable: true});
+    }
+  });
   // Explicit JSON 404 for unmounted /api/* routes (prevents SPA HTML fallback masking missing API calls)
   app.use('/api', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

@@ -15,7 +15,7 @@ import {
 export { redact, normalizeRemoteHosts };
 
 export const CONTRACT_VERSION = '1.0.0';
-export const COLLECTOR_VERSION = '1.5.0';
+export const COLLECTOR_VERSION = '1.7.0';
 
 // Bridge progress artifacts read by the collector (fixed safe basenames in
 // queueDir/bridge dir). Same shape/limits as bridge/progress-events.mjs.
@@ -57,6 +57,12 @@ export const CARD_HISTORY_TYPES = Object.freeze([
   'stopped',
 ]);
 const CARD_HISTORY_TYPE_SET = new Set(CARD_HISTORY_TYPES);
+
+// Operator card controls + audit artifacts written by the deck/bridge.
+export const CARD_CONTROLS_FILE = 'card-control.json';
+export const CARD_CONTROL_AUDIT_FILE = 'card-control-history.jsonl';
+export const CARD_CONTROLS_MAX_BYTES = 1024 * 1024;
+export const CARD_CONTROL_AUDIT_MAX_EVENTS = 2000;
 
 
 export const LANES = Object.freeze(['main', 'side']);
@@ -2762,11 +2768,183 @@ export function readCardHistory(queueDir, {
   return { events, byCard };
 }
 
-export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date(), lanes = undefined, remoteHosts = undefined, remoteTimeoutMs = undefined } = {}) {
+const CARD_CONTROL_ACTIONS_SET = new Set(['start', 'priority']);
+const CARD_CONTROL_RESULTS_SET = new Set(['requested', 'denied', 'started', 'consumed']);
+const SAFE_CONTROL_LANE_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+function sanitizeControlLane(value) {
+  const lane = claimText(value, 40);
+  return lane && SAFE_CONTROL_LANE_RE.test(lane) ? lane : null;
+}
+
+function sanitizeCardControl(raw, key = null) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const cardId = claimText(raw.cardId ?? key, 120);
+  const lane = sanitizeControlLane(raw.lane);
+  const action = CARD_CONTROL_ACTIONS_SET.has(raw.action) ? raw.action : null;
+  const requestedAt = claimIso(raw.requestedAt);
+  if (!cardId || !lane || !action || !requestedAt) return null;
+  const priority = action === 'priority'
+    ? Math.min(100, Math.max(1, claimInt(raw.priority, 1) ?? 10))
+    : null;
+  return {
+    cardId,
+    lane,
+    action,
+    priority,
+    state: raw.state === 'started' ? 'started' : 'pending',
+    requestedAt,
+    actor: claimText(raw.actor, 60) || 'operator',
+    reason: claimText(raw.reason, 200),
+    startedAt: claimIso(raw.startedAt),
+  };
+}
+
+function sanitizeControlAudit(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const cardId = claimText(raw.cardId, 120);
+  const action = CARD_CONTROL_ACTIONS_SET.has(raw.action) ? raw.action : null;
+  const result = CARD_CONTROL_RESULTS_SET.has(raw.result) ? raw.result : null;
+  const at = claimIso(raw.at);
+  if (!cardId || !action || !result || !at) return null;
+  return {
+    at,
+    cardId,
+    lane: sanitizeControlLane(raw.lane),
+    action,
+    result,
+    priority: claimInt(raw.priority, 1) !== null ? Math.min(100, Math.max(1, claimInt(raw.priority, 1))) : null,
+    actor: claimText(raw.actor, 60),
+    reason: claimText(raw.reason, 200),
+    detail: claimText(raw.detail, 200),
+  };
+}
+
+export function readCardControls(queueDir, {
+  maxBytes = CARD_CONTROLS_MAX_BYTES,
+  maxAuditBytes = CARD_CONTROLS_MAX_BYTES,
+  maxEvents = CARD_CONTROL_AUDIT_MAX_EVENTS,
+} = {}) {
+  const empty = { controls: [], byCard: new Map(), audit: [] };
+  const text = readSafeFixedFileSync(queueDir, CARD_CONTROLS_FILE, maxBytes);
+  const byCard = new Map();
+  if (text) {
+    try {
+      const raw = JSON.parse(text);
+      const entries = raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw.controls && typeof raw.controls === 'object' && !Array.isArray(raw.controls)
+          ? Object.entries(raw.controls)
+          : Array.isArray(raw.controls) ? raw.controls.map((c) => [c?.cardId, c]) : [])
+        : [];
+      for (const [key, value] of entries) {
+        const ctrl = sanitizeCardControl(value, key);
+        if (ctrl) byCard.set(ctrl.cardId, ctrl);
+      }
+    } catch {}
+  }
+  const audit = [];
+  const auditText = readSafeFixedFileSync(queueDir, CARD_CONTROL_AUDIT_FILE, maxAuditBytes);
+  if (auditText) {
+    for (const line of auditText.split('\n').filter((l) => l.trim()).slice(-Math.max(1, maxEvents))) {
+      try {
+        const ev = sanitizeControlAudit(JSON.parse(line));
+        if (ev) audit.push(ev);
+      } catch {}
+    }
+  }
+  const controls = [...byCard.values()].sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
+  if (controls.length === 0 && audit.length === 0) return empty;
+  return { controls, byCard, audit };
+}
+
+export const FACTORY_SNAPSHOT_MAX_BYTES = 1024 * 1024;
+
+/**
+ * Read the opt-in Software Factory public snapshot written by the coordinator.
+ * Fixed path from env/option, symlink-safe, 1 MiB cap, allowlisted fields only,
+ * all text redacted. Absent/invalid file yields null (no guessed state).
+ */
+export async function readFactorySnapshot(file) {
+  if (typeof file !== 'string' || !file.trim()) return null;
+  const text = await safeReadArtifactText(file, FACTORY_SNAPSHOT_MAX_BYTES);
+  if (!text) return null;
+  let raw;
+  try { raw = JSON.parse(text); } catch { return null; }
+  if (!isPlainObject(raw)) return null;
+  const str = (v, max) => (typeof v === 'string' && v.length > 0 ? redact(v).slice(0, max) : null);
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const count = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+  const bool = (v) => v === true;
+  const countsRaw = isPlainObject(raw.counts) ? raw.counts : {};
+  const counts = {};
+  for (const key of ['jobs', 'queued', 'running', 'done', 'parked', 'onlineMachines', 'activeMachines']) counts[key] = count(countsRaw[key]);
+  const machines = Array.isArray(raw.machines) ? raw.machines.slice(0, 20).filter(isPlainObject).map((m) => ({
+    id: str(m.id, 64) ?? 'unknown',
+    kind: str(m.kind, 24),
+    route: str(m.route, 64),
+    isolation: str(m.isolation, 24),
+    isolationVerified: bool(m.isolationVerified),
+    eligible: bool(m.eligible),
+    status: str(m.status, 24) ?? 'unknown',
+    online: bool(m.online),
+    currentJobId: str(m.currentJobId, 90),
+    lastSeenAt: str(m.lastSeenAt, 40),
+    lastHeartbeatAt: str(m.lastHeartbeatAt, 40),
+    heartbeatAgeSec: num(m.heartbeatAgeSec),
+    lastProgress: str(m.lastProgress, 80),
+    lastError: str(m.lastError, 80),
+    doneJobs: count(m.doneJobs),
+  })) : [];
+  const jobs = Array.isArray(raw.jobs) ? raw.jobs.slice(0, 200).filter(isPlainObject).map((j) => ({
+    id: str(j.id, 90) ?? 'unknown',
+    title: str(j.title, 120) ?? str(j.id, 90) ?? 'unknown',
+    project: str(j.project, 64),
+    lane: str(j.lane, 32),
+    role: str(j.role, 32),
+    route: str(j.route, 64) ?? 'auto',
+    routeRequested: str(j.routeRequested, 64),
+    machineId: str(j.machineId, 64),
+    status: str(j.status, 24) ?? 'unknown',
+    attempts: count(j.attempts),
+    maxAttempts: count(j.maxAttempts),
+    timeBudgetMs: num(j.timeBudgetMs),
+    queuedAt: str(j.queuedAt, 40),
+    startedAt: str(j.startedAt, 40),
+    heartbeatAt: str(j.heartbeatAt, 40),
+    heartbeatAgeSec: num(j.heartbeatAgeSec),
+    finishedAt: str(j.finishedAt, 40),
+    parkedReason: str(j.parkedReason, 120),
+    lastFailureReason: str(j.lastFailureReason, 120),
+    proofVerified: bool(j.proofVerified),
+    proofCommand: isPlainObject(j.proof) ? str(j.proof.command, 120) : null,
+    usage: isPlainObject(j.usage) ? { tokens: count(j.usage.tokens), ms: count(j.usage.ms) } : { tokens: 0, ms: 0 },
+  })) : [];
+  const recentAudit = Array.isArray(raw.recentAudit) ? raw.recentAudit.slice(-20).filter(isPlainObject).map((a) => ({
+    at: str(a.at, 40),
+    type: str(a.type, 40),
+    jobId: str(a.jobId, 90),
+    machineId: str(a.machineId, 64),
+    attempt: num(a.attempt),
+    reason: str(a.reason, 120),
+    code: str(a.code, 60),
+  })) : [];
+  return {
+    fleetVersion: count(raw.fleetVersion),
+    coordinatorVersion: str(raw.coordinatorVersion, 24),
+    generatedAt: str(raw.generatedAt, 40),
+    counts,
+    machines,
+    jobs,
+    recentAudit,
+  };
+}
+
+export async function collectSnapshot({ queueDir, statusFile = null, silentMinutes = 20, now = new Date(), lanes = undefined, remoteHosts = undefined, remoteTimeoutMs = undefined, factorySnapshotFile = null } = {}) {
   const laneDefs = normalizeLanes(lanes);
   const laneNames = laneDefs.map((lane) => lane.name);
   const claimArtifacts = readCardClaims(queueDir, { now });
   const historyArtifacts = readCardHistory(queueDir);
+  const controlArtifacts = readCardControls(queueDir);
   const laneResults = await Promise.all(laneDefs.map((lane) => readLane(queueDir, lane, laneNames, claimArtifacts, historyArtifacts, now)));
   const queueCards = laneResults.flatMap((result) => result.cards);
   const stopGlobal = await exists(join(queueDir, 'STOP'));
@@ -2812,7 +2990,13 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     return { ...report, costUsd: cost };
   });
   const needsMeMap = await readTriageNeedsMe(queueDir, laneNames);
-  const cards = applyNeedsMeToCards(enrichCardsWithReports(queueCards, reports, sessions, now), needsMeMap);
+  const cardsWithMeta = applyNeedsMeToCards(enrichCardsWithReports(queueCards, reports, sessions, now), needsMeMap).map((card) => {
+    const ctrl = controlArtifacts.byCard.get(String(card.id ?? ''));
+    if (!ctrl) return card;
+    if (card.lane && ctrl.lane !== card.lane) return card;
+    return { ...card, control: ctrl };
+  });
+  const cards = cardsWithMeta;
   const counts = deriveCounts(cards);
   const analytics = buildRealAnalytics({ cards, reports, sessions, now });
   const totals = { ...deriveTotals(cards), sevenDays: analytics.sevenDays };
@@ -2849,7 +3033,15 @@ export async function collectSnapshot({ queueDir, statusFile = null, silentMinut
     bridgeHeartbeat: readBridgeHeartbeat(queueDir, { now }),
     cardClaims: claimArtifacts.claims,
     cardHistory: historyArtifacts.events.slice(-200),
+    cardControls: controlArtifacts.controls,
+    cardControlHistory: controlArtifacts.audit.slice(-200),
   };
+
+  // Opt-in factory fleet snapshot (Mac coordinator state). Off by default:
+  // when no path is configured the snapshot shape stays unchanged.
+  if (typeof factorySnapshotFile === 'string' && factorySnapshotFile.trim()) {
+    snapshot.factory = await readFactorySnapshot(factorySnapshotFile);
+  }
 
   // Opt-in remote host pull: no valid `remoteHosts` config => zero network
   // calls and the snapshot shape is unchanged (no `hosts`, no `remoteSkipped`).

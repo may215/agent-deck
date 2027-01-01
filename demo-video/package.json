@@ -6,6 +6,8 @@
   "description": "Reproducible 45s vertical Agent Deck demo video pipeline (demo data only)",
   "scripts": {
     "capture": "node scripts/record.mjs",
+    "screenshots": "node scripts/capture-screenshots.mjs",
+    "queue-gif": "node scripts/capture-queue-flow.mjs",
     "assets": "node scripts/assets.mjs",
     "music": "node scripts/music.mjs",
     "captions": "node scripts/captions.mjs",

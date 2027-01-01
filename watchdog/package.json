@@ -1,0 +1,17 @@
+{
+  "name": "agent-deck-watchdog",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-healing watchdog for Agent Deck: stuck cards, idle runner, runner/collector/app down, empty queue and failures with audit + automatic actions report.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test watchdog.test.mjs",
+    "start": "node watchdog.mjs",
+    "dry-run": "node watchdog.mjs --dry-run",
+    "status": "node watchdog.mjs --status",
+    "report": "node watchdog.mjs --report"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
