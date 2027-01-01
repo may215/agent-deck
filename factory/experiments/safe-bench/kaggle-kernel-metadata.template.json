@@ -1,0 +1,14 @@
+{
+  "id": "REPLACE_WITH_KAGGLE_USERNAME/safe-bench",
+  "title": "safe-bench",
+  "code_file": "task.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": false,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
